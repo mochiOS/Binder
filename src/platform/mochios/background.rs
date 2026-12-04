@@ -4,7 +4,8 @@ use std::{
     io,
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, SyncSender, TrySendError},
     },
 };
@@ -12,18 +13,11 @@ use std::{
 use viewkit::{
     dispatch::UiSubscription,
     platform::mochios::{DesktopBackground, DesktopBackgroundFrame, MochiOsBackendError},
-    prelude::Size,
 };
-
-#[derive(Clone, Copy)]
-struct Request {
-    version: u64,
-    size: Size,
-}
 
 pub(super) struct Background {
     requests: SyncSender<()>,
-    latest: Arc<Mutex<Request>>,
+    generation: Arc<AtomicU64>,
     _subscription: UiSubscription,
     _surface: Rc<RefCell<Option<DesktopBackground>>>,
 }
@@ -34,16 +28,13 @@ impl Background {
         let (request, requests) = mpsc::sync_channel(1);
         let (result, results) =
             mpsc::sync_channel::<(u64, Option<Result<DesktopBackgroundFrame, MochiOsBackendError>>)>(1);
-        let latest = Arc::new(Mutex::new(Request {
-            version: 0,
-            size: Size::new(0.0, 0.0),
-        }));
+        let generation = Arc::new(AtomicU64::new(0));
         let surface = Rc::new(RefCell::new(None));
-        let current = Arc::clone(&latest);
+        let current = Arc::clone(&generation);
         let display = Rc::clone(&surface);
         let subscription = UiSubscription::new(move || {
             while let Ok((version, frame)) = results.try_recv() {
-                if !current.lock().is_ok_and(|request| request.version == version) {
+                if current.load(Ordering::Acquire) != version {
                     continue;
                 }
                 let Some(frame) = frame else {
@@ -68,7 +59,7 @@ impl Background {
         })
         .map_err(io::Error::other)?;
         let notify = subscription.notifier();
-        let current = Arc::clone(&latest);
+        let current = Arc::clone(&generation);
         std::thread::Builder::new()
             .name("binder-wallpaper".into())
             .spawn(move || {
@@ -76,25 +67,26 @@ impl Background {
                     // One active load and one queued reload, even during rapid
                     // appearance changes. Never publish an obsolete result.
                     let _ = requests.try_recv();
-                    let Ok(request) = current.lock().map(|request| *request) else {
-                        break;
-                    };
+                    let version = current.load(Ordering::Acquire);
                     let prepare_start = std::time::Instant::now();
                     let frame = crate::ui::wallpaper::Wallpaper::load_default_image()
-                        .map(|image| DesktopBackground::prepare(image, request.size));
+                        .map(|image| {
+                            let size = DesktopBackground::display_size()?;
+                            DesktopBackground::prepare(image, size)
+                        });
                     let _ = mochi_user_platform::logger::write_status_fmt(format_args!(
                         "Binder.app: wallpaper prepared elapsed_ms={} boot_ms={:?}\n",
                         prepare_start.elapsed().as_millis(),
                         mochi_user_platform::time::monotonic_milliseconds()
                     ));
-                    if result.send((request.version, frame)).is_err() || !notify.notify() {
+                    if result.send((version, frame)).is_err() || !notify.notify() {
                         break;
                     }
                 }
             })?;
         let background = Self {
             requests: request,
-            latest,
+            generation,
             _subscription: subscription,
             _surface: surface,
         };
@@ -103,18 +95,12 @@ impl Background {
     }
 
     pub(super) fn reload(&self) -> io::Result<()> {
-        let size = DesktopBackground::display_size().map_err(io::Error::other)?;
-        {
-            let mut latest = self
-                .latest
-                .lock()
-                .map_err(|_| io::Error::other("wallpaper request unavailable"))?;
-            latest.version = latest
-                .version
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("wallpaper generation exhausted"))?;
-            latest.size = size;
-        }
+        let next = self
+            .generation
+            .load(Ordering::Relaxed)
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("wallpaper generation exhausted"))?;
+        self.generation.store(next, Ordering::Release);
         match self.requests.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => Ok(()),
             Err(TrySendError::Disconnected(())) => {
