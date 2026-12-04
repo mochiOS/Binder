@@ -117,10 +117,9 @@ impl MochiOsPlatform {
         if self.desktop_background.is_some() {
             return;
         }
-        match background::Background::start(self.desktop_ready_target) {
+        match background::Background::start() {
             Ok(background) => {
                 self.desktop_background = Some(background);
-                self.desktop_ready_target = None;
             }
             Err(error) => {
                 mochi_user_platform::logln!("Binder.app: desktop background worker failed: {error}")
@@ -768,13 +767,15 @@ impl DesktopPlatform for MochiOsPlatform {
     fn first_frame_presented(&mut self) {
         #[cfg(target_os = "mochios")]
         {
-            self.start_background();
-            if let Some(background) = &self.desktop_background {
-                background.first_frame_presented();
-            } else if let Some(target) = self.desktop_ready_target.take() {
-                // A failed optional wallpaper worker retains a usable solid backdrop.
-                let _ = mochi_user_platform::service_ready::notify(target, 0);
+            // A usable shell frame is ready while the wallpaper is still loading.
+            if let Some(target) = self.desktop_ready_target.take()
+                && let Err(error) = mochi_user_platform::service_ready::notify(target, 0)
+            {
+                let _ = mochi_user_platform::logger::write_status_fmt(format_args!(
+                    "Binder.app: desktop ready notification failed: {error:?}\n"
+                ));
             }
+            self.start_background();
         }
     }
 
