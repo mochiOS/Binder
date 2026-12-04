@@ -553,32 +553,37 @@ impl<C: View> ControlCenterLayer<C> {
             .paint(bounds, context);
     }
 
-    fn paint_network_detail(&self, panel: Rect, context: &mut PaintContext<'_>) {
-        let state = self.system_bar.get().network;
-        if !self.network_switch.interaction().is_pressed() {
-            self.network_enabled.set_if_changed(state.enabled());
-        }
-
+    fn paint_back(&self, panel: Rect, context: &mut PaintContext<'_>) {
         let back = Self::back_rect(panel);
+        let interaction = self.interaction.borrow();
+        let focused = interaction.focused == Some(Hit::Back);
         let mut back_node = viewkit::accessibility::AccessibilityNode::new(
             viewkit::accessibility::AccessibilityRole::Button,
             back,
         );
         back_node.label = Some("Back".into());
         back_node.focusable = true;
-        back_node.focused = self.interaction.borrow().focused == Some(Hit::Back);
+        back_node.focused = focused;
         context.record_accessibility(back_node);
-        if self.interaction.borrow().hovered == Some(Hit::Back) {
+        if focused || interaction.hovered == Some(Hit::Back) {
             Rectangle::new()
                 .color(RectangleColor::Custom(context.theme.shell.item_hover))
                 .radius(CornerRadius::Medium)
                 .paint(back, context);
         }
-        Icon::new(SymbolName::ChevronLeft)
+        Icon::new(SymbolName::ArrowLeft)
             .size(12.0)
             .color(context.theme.shell.primary_text)
-            .accessibility_label("Back")
             .paint(back, context);
+    }
+
+    fn paint_network_detail(&self, panel: Rect, context: &mut PaintContext<'_>) {
+        let state = self.system_bar.get().network;
+        if !self.network_switch.interaction().is_pressed() {
+            self.network_enabled.set_if_changed(state.enabled());
+        }
+
+        self.paint_back(panel, context);
         Text::styled("Network", TextRole::TitleSmall)
             .weight(700)
             .alignment(TextAlignment::Center)
@@ -687,19 +692,7 @@ impl<C: View> ControlCenterLayer<C> {
     }
 
     fn paint_battery_detail(&self, panel: Rect, context: &mut PaintContext<'_>) {
-        let back = Self::back_rect(panel);
-        let mut node = viewkit::accessibility::AccessibilityNode::new(
-            viewkit::accessibility::AccessibilityRole::Button,
-            back,
-        );
-        node.label = Some("Back".into());
-        node.focusable = true;
-        node.focused = self.interaction.borrow().focused == Some(Hit::Back);
-        context.record_accessibility(node);
-        Icon::new(SymbolName::ChevronLeft)
-            .size(12.0)
-            .color(context.theme.colors.text_primary)
-            .paint(back, context);
+        self.paint_back(panel, context);
         Text::styled("Battery", TextRole::TitleSmall)
             .alignment(TextAlignment::Center)
             .paint(
@@ -788,26 +781,7 @@ impl<C: View> ControlCenterLayer<C> {
             .as_ref()
             .map(|card| card.title.as_str())
             .unwrap_or(fallback_title);
-        let back = Self::back_rect(panel);
-        let mut back_node = viewkit::accessibility::AccessibilityNode::new(
-            viewkit::accessibility::AccessibilityRole::Button,
-            back,
-        );
-        back_node.label = Some("Back".into());
-        back_node.focusable = true;
-        back_node.focused = self.interaction.borrow().focused == Some(Hit::Back);
-        context.record_accessibility(back_node);
-        if self.interaction.borrow().hovered == Some(Hit::Back) {
-            Rectangle::new()
-                .color(RectangleColor::Custom(context.theme.shell.item_hover))
-                .radius(CornerRadius::Medium)
-                .paint(back, context);
-        }
-        Icon::new(SymbolName::ChevronLeft)
-            .size(12.0)
-            .color(context.theme.shell.primary_text)
-            .accessibility_label("Back")
-            .paint(back, context);
+        self.paint_back(panel, context);
         Text::styled(title, TextRole::TitleSmall)
             .weight(700)
             .alignment(TextAlignment::Center)
