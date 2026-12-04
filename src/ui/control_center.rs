@@ -522,7 +522,7 @@ impl<C: View> ControlCenterLayer<C> {
     // Center the measured line, rather than painting text into the full row.
     fn paint_detail_value(bounds: Rect, label: &str, value: &str, context: &mut PaintContext<'_>) {
         Rectangle::new()
-            .color(RectangleColor::Custom(context.theme.shell.item_enabled))
+            .color(RectangleColor::Custom(context.theme.card.background))
             .radius(CornerRadius::Medium)
             .paint(bounds, context);
         let line = HStack::new()
@@ -605,7 +605,7 @@ impl<C: View> ControlCenterLayer<C> {
             62.0,
         );
         Rectangle::new()
-            .color(RectangleColor::Custom(context.theme.shell.item_enabled))
+            .color(RectangleColor::Custom(context.theme.card.background))
             .radius(CornerRadius::Large)
             .paint(summary, context);
         let icon = Rect::new(summary.origin.x + 10.0, summary.origin.y + 11.0, 40.0, 40.0);
@@ -620,7 +620,7 @@ impl<C: View> ControlCenterLayer<C> {
         Icon::new(SymbolName::Network)
             .size(18.0)
             .color(if state.enabled() {
-                Color::WHITE
+            context.theme.colors.accent.readable_foreground()
             } else {
                 context.theme.shell.primary_text
             })
@@ -798,7 +798,7 @@ impl<C: View> ControlCenterLayer<C> {
 
         let Some(card) = card else {
             Rectangle::new()
-                .color(RectangleColor::Custom(context.theme.shell.item_enabled))
+                .color(RectangleColor::Custom(context.theme.card.background))
                 .radius(CornerRadius::Large)
                 .paint(
                     Rect::new(
