@@ -30,6 +30,7 @@ pub struct BinderApp {
     window_drag: State<Option<WindowDrag>>,
     window_resize: State<Option<WindowResize>>,
     apps: State<Vec<AppInfo>>,
+    startup_catalog_pending: Cell<bool>,
     dock_hovered_app: Rc<Cell<Option<usize>>>,
     dock_pressed_app: Rc<Cell<Option<usize>>>,
     dock_pointer: Rc<Cell<Option<Point>>>,
@@ -79,9 +80,13 @@ impl App for BinderApp {
         let context_menu = State::new(None);
         let platform = platform::current(context_menu.clone());
         let system_bar = platform.borrow().system_bar_state().unwrap_or_default();
-        let apps = platform.borrow().get_apps();
+        let catalogue = platform.borrow().application_catalog_state();
+        let startup_catalog_pending = catalogue.is_some();
+        let apps = catalogue.unwrap_or_else(|| State::new(platform.borrow().get_apps()));
         let mut startup = crate::ui::app_library::PendingAppActivation::default();
-        if let Some(app) = crate::startup::application(&apps) {
+        if !startup_catalog_pending
+            && let Some(app) = crate::startup::application(&apps.get())
+        {
             startup.queue(app);
         }
         Self {
@@ -107,7 +112,8 @@ impl App for BinderApp {
             windows: State::new(DesktopWindows::default()),
             window_drag: State::new(None),
             window_resize: State::new(None),
-            apps: State::new(apps),
+            apps,
+            startup_catalog_pending: Cell::new(startup_catalog_pending),
             dock_hovered_app: Rc::new(Cell::new(None)),
             dock_pressed_app: Rc::new(Cell::new(None)),
             dock_pointer: Rc::new(Cell::new(None)),
@@ -170,6 +176,12 @@ impl App for BinderApp {
     }
 
     fn body(&self, _context: &ViewContext) -> Self::Body {
+        if self.startup_catalog_pending.get() && self.apps.with(|apps| !apps.is_empty()) {
+            self.startup_catalog_pending.set(false);
+            if let Some(app) = crate::startup::application(&self.apps.get()) {
+                self.pending_app_activation.borrow_mut().queue(app);
+            }
+        }
         if self.shell_mode == crate::shell::ShellMode::Tablet {
             return Box::new(crate::ui::tablet::TabletShell::new(
                 crate::ui::tablet::Resources {

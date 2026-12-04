@@ -339,6 +339,10 @@ pub trait DesktopPlatform {
         Ok(())
     }
 
+    fn application_catalog_state(&self) -> Option<viewkit::prelude::State<Vec<AppInfo>>> {
+        None
+    }
+
     fn take_create_window_requests(&mut self) -> Vec<CreateWindowRequest> {
         Vec::new()
     }

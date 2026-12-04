@@ -13,6 +13,8 @@ use crate::apps;
 #[cfg(target_os = "mochios")]
 mod background;
 #[cfg(target_os = "mochios")]
+mod catalog;
+#[cfg(target_os = "mochios")]
 mod context_menu;
 #[cfg(target_os = "mochios")]
 mod decoration;
@@ -45,7 +47,10 @@ const LINUX_SERVICE_NAME: &str = "linux.service";
 pub struct MochiOsPlatform {
     input_mode: viewkit::environment::InputMode,
     system_bar: SystemBarState,
+    #[cfg(not(target_os = "mochios"))]
     apps: Vec<AppInfo>,
+    #[cfg(target_os = "mochios")]
+    apps: State<Vec<AppInfo>>,
     children: HashMap<ProcessId, ManagedApp>,
     create_window_requests: Vec<CreateWindowRequest>,
     close_window_requests: Vec<CloseWindowRequest>,
@@ -67,6 +72,10 @@ pub struct MochiOsPlatform {
     #[cfg(target_os = "mochios")]
     desktop_background: Option<background::Background>,
     #[cfg(target_os = "mochios")]
+    application_catalog: Option<catalog::ApplicationCatalog>,
+    #[cfg(target_os = "mochios")]
+    shell_presented: bool,
+    #[cfg(target_os = "mochios")]
     desktop_ready_target: Option<mochi_user_platform::service_ready::Target>,
 }
 
@@ -77,11 +86,13 @@ impl MochiOsPlatform {
     }
 
     pub fn with_context_menu_state(context_menu_state: State<Option<ContextMenuModel>>) -> Self {
-        #[allow(unused_mut)]
-        let mut platform = Self {
+        Self {
             system_bar: SystemBarState::default(),
             input_mode: viewkit::environment::InputMode::Pointer,
-            apps: Vec::new(),
+            #[cfg(not(target_os = "mochios"))]
+            apps: read_apps(),
+            #[cfg(target_os = "mochios")]
+            apps: State::new(Vec::new()),
             children: HashMap::new(),
             create_window_requests: Vec::new(),
             close_window_requests: Vec::new(),
@@ -103,13 +114,22 @@ impl MochiOsPlatform {
             #[cfg(target_os = "mochios")]
             desktop_background: None,
             #[cfg(target_os = "mochios")]
+            application_catalog: None,
+            #[cfg(target_os = "mochios")]
+            shell_presented: false,
+            #[cfg(target_os = "mochios")]
             desktop_ready_target: mochi_user_platform::service_ready::take_bootstrap_target(),
-        };
-        #[cfg(target_os = "mochios")]
-        platform.start_background();
-        // Catalog I/O can overlap the independent wallpaper read/decode.
-        platform.apps = read_apps();
-        platform
+        }
+    }
+
+    #[cfg(target_os = "mochios")]
+    fn start_application_catalog(&mut self) {
+        match catalog::ApplicationCatalog::start(self.apps.clone()) {
+            Ok(catalog) => self.application_catalog = Some(catalog),
+            Err(error) => mochi_user_platform::logln!(
+                "Binder.app: application catalog worker failed: {error}"
+            ),
+        }
     }
 
     #[cfg(target_os = "mochios")]
@@ -127,6 +147,7 @@ impl MochiOsPlatform {
         }
     }
 
+    #[cfg(not(target_os = "mochios"))]
     fn replace_apps_if_changed(&mut self, discovered: Vec<AppInfo>) -> bool {
         if self.apps == discovered {
             return false;
@@ -767,6 +788,7 @@ impl DesktopPlatform for MochiOsPlatform {
     fn first_frame_presented(&mut self) {
         #[cfg(target_os = "mochios")]
         {
+            self.shell_presented = true;
             // A usable shell frame is ready while the wallpaper is still loading.
             if let Some(target) = self.desktop_ready_target.take()
                 && let Err(error) = mochi_user_platform::service_ready::notify(target, 0)
@@ -775,6 +797,8 @@ impl DesktopPlatform for MochiOsPlatform {
                     "Binder.app: desktop ready notification failed: {error:?}\n"
                 ));
             }
+            self.next_app_scan = Instant::now().checked_add(APPLICATION_SCAN_INTERVAL);
+            self.start_application_catalog();
             self.start_background();
         }
     }
@@ -887,13 +911,35 @@ impl DesktopPlatform for MochiOsPlatform {
         &mut self,
         _active_processes: &[ProcessId],
     ) -> Result<(), PlatformError> {
+        #[cfg(target_os = "mochios")]
+        if !self.shell_presented {
+            return Ok(());
+        }
         let now = Instant::now();
         if self.next_app_scan.is_some_and(|next| now < next) {
             return Ok(());
         }
         self.next_app_scan = now.checked_add(APPLICATION_SCAN_INTERVAL);
+        #[cfg(target_os = "mochios")]
+        if let Some(catalog) = &self.application_catalog {
+            catalog.scan();
+        } else {
+            self.start_application_catalog();
+        }
+        #[cfg(not(target_os = "mochios"))]
         self.replace_apps_if_changed(read_apps());
         Ok(())
+    }
+
+    fn application_catalog_state(&self) -> Option<State<Vec<AppInfo>>> {
+        #[cfg(target_os = "mochios")]
+        {
+            Some(self.apps.clone())
+        }
+        #[cfg(not(target_os = "mochios"))]
+        {
+            None
+        }
     }
 
     fn take_create_window_requests(&mut self) -> Vec<CreateWindowRequest> {
@@ -1012,6 +1058,9 @@ impl DesktopPlatform for MochiOsPlatform {
     }
 
     fn get_apps(&self) -> Vec<AppInfo> {
+        #[cfg(target_os = "mochios")]
+        return self.apps.get();
+        #[cfg(not(target_os = "mochios"))]
         self.apps.clone()
     }
 
