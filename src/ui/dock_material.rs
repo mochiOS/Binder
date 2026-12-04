@@ -1,6 +1,6 @@
 //! The Dock adapts the selected theme's surface to the current wallpaper.
 
-use viewkit::theme::{Color, ShadowSet, Theme};
+use viewkit::theme::{Color, DesignSystem, ShadowSet, Theme};
 use viewkit::geometry::Rect;
 
 pub(super) fn enclosing_radius(outer: Rect, icon: Rect) -> f32 {
@@ -27,12 +27,15 @@ pub(super) struct DockMaterial {
 }
 
 impl DockMaterial {
-    /// Matches the actual wallpaper rather than assuming the app appearance
-    /// describes the desktop. Keeps the existing translucency and icon artwork.
+    /// Uses the selected appearance and adjusts edge and indicator contrast
+    /// against the resulting surface. Omochi derives its glass from the wallpaper.
     pub(super) fn for_backdrop(background: Color, theme: &Theme) -> Self {
-        let foreground = background.readable_foreground();
-        let shell = theme.design_system.theme(foreground == Color::WHITE);
-        let mut material = Self::for_theme(&shell);
+        let mut material = if theme.design_system == DesignSystem::Omochi {
+            let foreground = background.readable_foreground();
+            Self::for_theme(&theme.design_system.theme(foreground == Color::WHITE))
+        } else {
+            Self::for_theme(theme)
+        };
         material.background = material.background.with_alpha(material.background.alpha.min(204));
         let surface = material.background.over(background);
         // A low-contrast wallpaper needs only an edge adjustment, not a new
@@ -91,13 +94,24 @@ mod tests {
 
     #[test]
     fn dock_keeps_indicators_and_edge_visible_on_light_and_dark_wallpapers() {
-        for v in 0..=255 {
-            let bg = Color::rgb(v, v, v);
-            let m = DockMaterial::for_backdrop(bg, &Theme::DEFAULT);
-            let surface = m.background.over(bg);
-            assert!(m.running_indicator.over(surface).contrast_ratio(surface) >= 4.5);
-            assert!(m.border.over(surface).contrast_ratio(surface) >= 1.2);
-            assert!(m.background.alpha < 255);
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for v in 0..=255 {
+                let bg = Color::rgb(v, v, v);
+                let m = DockMaterial::for_backdrop(bg, &theme);
+                let surface = m.background.over(bg);
+                assert!(m.running_indicator.over(surface).contrast_ratio(surface) >= 4.5);
+                assert!(m.border.over(surface).contrast_ratio(surface) >= 1.2);
+                assert!(m.background.alpha < 255);
+            }
         }
+    }
+
+    #[test]
+    fn material_dock_changes_appearance_on_the_same_wallpaper() {
+        let wallpaper = Color::rgb(157, 143, 137);
+        let light = DockMaterial::for_backdrop(wallpaper, &Theme::MATERIAL_LIGHT);
+        let dark = DockMaterial::for_backdrop(wallpaper, &Theme::MATERIAL_DARK);
+        assert!(light.background.over(wallpaper)
+            .contrast_ratio(dark.background.over(wallpaper)) >= 4.5);
     }
 }
