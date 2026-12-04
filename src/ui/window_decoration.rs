@@ -72,35 +72,44 @@ impl WindowDecoration {
         pressed: bool,
         active: bool,
         symbol: SymbolName,
+        surface: Color,
         context: &mut PaintContext<'_>,
     ) {
         let material = context.theme.design_system == DesignSystem::Material3Expressive;
-        let close = symbol == SymbolName::X;
-        let background = if close && hovered {
-            if pressed {
-                context.theme.shell.close_pressed
-            } else {
-                context.theme.shell.close_hover
+        let shell = context.theme.shell;
+        let mut foreground = if active || hovered {
+            shell.control
+        } else {
+            shell.inactive_control
+        };
+        let background = if material {
+            if foreground.contrast_ratio(surface) < 4.5 {
+                foreground = surface.readable_foreground();
             }
-        } else if material && pressed {
-            context.theme.shell.control.with_alpha(38)
+            if pressed && symbol == SymbolName::X {
+                let danger = context.theme.button.danger.pressed;
+                foreground = danger.foreground;
+                danger.background
+            } else if pressed {
+                foreground.with_alpha(26)
+            } else if hovered {
+                foreground.with_alpha(20)
+            } else {
+                Color::TRANSPARENT
+            }
+        } else if symbol == SymbolName::X && hovered {
+            let color = if pressed { shell.close_pressed } else { shell.close_hover };
+            foreground = color.readable_foreground();
+            color
         } else if pressed && hovered {
-            context.theme.shell.title_bar_border
+            shell.title_bar_border
         } else if hovered {
-            context.theme.shell.control_hover
+            shell.control_hover
         } else {
             Color::TRANSPARENT
         };
-        let foreground = if close && hovered {
-            background.readable_foreground()
-        } else if active || hovered {
-            context.theme.shell.control
-        } else {
-            context.theme.shell.inactive_control
-        };
-
         let face = if material {
-            bounds.expanded(-1.0)
+            bounds.expanded(-2.0)
         } else {
             bounds
         };
@@ -114,7 +123,7 @@ impl WindowDecoration {
             .paint(face, context);
 
         let icon_size = if material {
-            16.0
+            14.0
         } else {
             metrics::CONTROL_ICON_SIZE as f32
         };
@@ -176,6 +185,7 @@ impl View for WindowDecoration {
             let title = Text::styled(self.title.clone(), title_role)
                 .weight(context.typography.style(title_role).weight.0)
                 .center_visible_ink(true)
+                .single_line(material)
                 .color(if self.active {
                     context.theme.shell.primary_text
                 } else {
@@ -189,26 +199,24 @@ impl View for WindowDecoration {
                     text_measurer: context.text_measurer,
                 },
             );
-            let title_bounds = title_bounds(bounds, measured.width, context.theme.spacing.medium);
+            let (title_bounds, centered) = title_bounds(bounds, measured.width, context.theme.spacing.medium);
+            if material {
+                context.display_list.push(viewkit::draw_command::DrawCommand::PushClip { rect: title_bounds });
+            }
             title
-                .alignment(if title_bounds.1 {
+                .alignment(if centered {
                     TextAlignment::Center
                 } else {
                     TextAlignment::Start
                 })
-                .paint(title_bounds.0, context);
+                .paint(title_bounds, context);
+            if material {
+                context.display_list.push(viewkit::draw_command::DrawCommand::PopClip);
+            }
         }
 
         let controls = [0, 1, 2]
             .map(|index| Self::control_bounds_with_height(bounds, index, bounds.size.height));
-        if material && self.active && bounds.size.width >= CONTROLS_WIDTH {
-            let plate = controls[0].union(controls[2]).expanded(-1.0);
-            Rectangle::new()
-                .color(RectangleColor::Custom(shell.control.with_alpha(13)))
-                .radius(CornerRadius::Full)
-                .paint(plate, context);
-        }
-
         let minimize_hovered = self.interaction.hovered == Some(WindowControl::Minimize);
 
         let maximize_hovered = self.interaction.hovered == Some(WindowControl::Maximize);
@@ -221,6 +229,7 @@ impl View for WindowDecoration {
             minimize_hovered && self.interaction.pressed == Some(WindowControl::Minimize),
             self.active,
             SymbolName::Minus,
+            surface,
             context,
         );
 
@@ -234,6 +243,7 @@ impl View for WindowDecoration {
             } else {
                 SymbolName::WindowMaximize
             },
+            surface,
             context,
         );
 
@@ -243,6 +253,7 @@ impl View for WindowDecoration {
             close_hovered && self.interaction.pressed == Some(WindowControl::Close),
             self.active,
             SymbolName::X,
+            surface,
             context,
         );
     }
@@ -428,16 +439,11 @@ mod tests {
                     if *rect == bounds && *color == theme.shell.window_background)));
             assert!(!list.commands().iter().any(|cmd| matches!(cmd,
                 DrawCommand::FillRect { rect, .. } if rect.size.width == 400.0 && rect.size.height == 1.0)));
-            assert!(list.commands().iter().any(|cmd| matches!(cmd,
-                DrawCommand::FillRoundedRect { color, .. } if *color == theme.shell.control.with_alpha(13))));
+            assert!(!list.commands().iter().any(|cmd| matches!(cmd,
+                DrawCommand::FillRoundedRect { color, .. } if *color != Color::TRANSPARENT)));
             assert!(list.commands().iter().any(|cmd| matches!(cmd,
                 DrawCommand::DrawText { command } if command.weight == theme.typography.title_small.weight.0)));
-            let plate = theme
-                .shell
-                .control
-                .with_alpha(13)
-                .over(theme.shell.window_background);
-            assert!(theme.shell.control.contrast_ratio(plate) >= 4.5);
+            assert!(theme.shell.control.contrast_ratio(theme.shell.window_background) >= 4.5);
             assert!(
                 theme
                     .shell
@@ -446,6 +452,53 @@ mod tests {
                     >= 4.5
             );
         }
+    }
+
+    #[test]
+    fn material_close_hover_is_quiet_and_press_uses_the_error_container() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, TITLE_BAR_HEIGHT);
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            for pressed in [false, true] {
+                let mut interaction = WindowInteraction::default();
+                interaction.hovered = Some(WindowControl::Close);
+                interaction.pressed = pressed.then_some(WindowControl::Close);
+                let mut list = DisplayList::new();
+                let mut text = TextMeasurer::new();
+                WindowDecoration::new("Settings", interaction).paint(
+                    bounds,
+                    &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+                );
+                let faces: Vec<_> = list.commands().iter().filter_map(|cmd| match cmd {
+                    DrawCommand::FillRoundedRect { rect, radius, color } if *color != Color::TRANSPARENT =>
+                        Some((*rect, *radius, *color)),
+                    _ => None,
+                }).collect();
+                let danger = theme.button.danger.pressed;
+                let face = close_bounds(bounds).expanded(-2.0);
+                let (radius, color, foreground) = if pressed {
+                    (CornerRadius::Small, danger.background, danger.foreground)
+                } else {
+                    (CornerRadius::Full, theme.shell.control.with_alpha(20), theme.shell.control)
+                };
+                assert_eq!(faces, [(face, radius.resolve(&theme.radius, face.size.width, face.size.height), color)]);
+                assert!(foreground.contrast_ratio(color.over(theme.shell.window_background)) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn material_long_titles_elide_without_covering_controls() {
+        let theme = Theme::MATERIAL_LIGHT;
+        let bounds = Rect::new(0.0, 0.0, 240.0, TITLE_BAR_HEIGHT);
+        let mut list = DisplayList::new();
+        let mut text = TextMeasurer::new();
+        WindowDecoration::new("Quarterly engineering report — settings and preferences", WindowInteraction::default()).paint(
+            bounds,
+            &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+        );
+        assert!(list.commands().iter().any(|cmd| matches!(cmd,
+            DrawCommand::DrawText { command } if command.text.ends_with('…')
+                && command.bounds.origin.x + command.bounds.size.width < minimize_bounds(bounds).origin.x)));
     }
 
     #[test]
