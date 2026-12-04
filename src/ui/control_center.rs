@@ -1079,6 +1079,23 @@ impl<C: View> View for ControlCenterLayer<C> {
         event: &ViewEvent,
         context: &mut EventContext<'_>,
     ) -> EventResult {
+        let was_open = self.open.get();
+        let result = self.handle_input(bounds, event, context);
+        let is_open = self.open.get();
+        if !self.external_transition && was_open != is_open {
+            context.set_keyboard_capture(is_open);
+        }
+        result
+    }
+}
+
+impl<C: View> ControlCenterLayer<C> {
+    fn handle_input(
+        &self,
+        bounds: Rect,
+        event: &ViewEvent,
+        context: &mut EventContext<'_>,
+    ) -> EventResult {
         if !self.open.get() {
             self.volume_interaction.reset();
             self.detail.set_if_changed(None);
