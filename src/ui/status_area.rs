@@ -875,8 +875,7 @@ mod tests {
         assert!(
             matches!(&list.commands()[0], viewkit::draw_command::DrawCommand::DrawText { command } if command.text == "WINDOW-CONTENT")
         );
-        // A completed reveal must retain the status pill's original 64/255
-        // alpha, rather than turning it into an opaque white cover.
+        // A completed reveal retains the selected design's material.
         layer.bar.sync_pointer(Some(Point::new(1235.0, 25.0)));
         list.clear();
         layer.paint(
@@ -886,7 +885,7 @@ mod tests {
         assert!(list.commands().iter().any(|command| matches!(command,
             viewkit::draw_command::DrawCommand::FillRoundedRect { rect, color, .. }
                 if rect.size.width == metrics::STATUS_GROUP_WIDTH && rect.size.height == 34.0
-                    && *color == Color::rgba(255, 255, 255, 64))));
+                    && *color == theme.design_system.theme(false).shell.bar_background)));
         assert!(!list.commands().iter().any(|command| matches!(command,
             viewkit::draw_command::DrawCommand::FillRoundedRect { rect, color, .. }
                 if rect.size.width == metrics::STATUS_GROUP_WIDTH && rect.size.height == 34.0

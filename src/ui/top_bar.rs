@@ -677,14 +677,18 @@ mod tests {
             Rc::new(RefCell::new(ControlCenterInteraction::default())),
         );
         let bounds = Rect::new(0.0, 0.0, 1440.0, 54.0);
-        let theme = Theme::current();
         let mut measurer = TextMeasurer::new();
         let mut list = DisplayList::new();
-        for (background, foreground, surface) in [
-            (Color::WHITE, Color::BLACK, Color::rgba(255, 255, 255, 64)),
-            (Color::BLACK, Color::WHITE, Color::rgba(0, 0, 0, 96)),
+        for (theme, background, foreground) in [
+            (Theme::MATERIAL_LIGHT, Color::WHITE, Color::BLACK),
+            (Theme::MATERIAL_DARK, Color::BLACK, Color::WHITE),
+            (Theme::LIGHT, Color::WHITE, Color::BLACK),
+            (Theme::DARK, Color::BLACK, Color::WHITE),
         ] {
-            bar.set_backdrop(background, &Theme::DEFAULT);
+            let surface = theme.shell.bar_background;
+            assert!(surface.alpha < 255);
+            assert!(foreground.contrast_ratio(surface.over(background)) >= 4.5);
+            bar.set_backdrop(background, &theme);
             bar.hovered.set(true);
             list.clear();
             bar.paint(

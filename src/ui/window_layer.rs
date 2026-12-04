@@ -562,8 +562,7 @@ where
                     { true }
                 };
                 let now = Instant::now();
-                let immediate = !context.theme.motion.omochi.enabled
-                    || context.theme.motion.standard.duration.is_zero();
+                let immediate = context.theme.motion.standard.duration.is_zero();
                 let (opacity, active) =
                     desktop.opening_opacity(desktop_window.id, ready, immediate, now);
                 let opacity = f32::from(opacity) / 255.0;
