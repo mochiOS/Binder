@@ -88,7 +88,7 @@ pub(super) struct DecorationManager {
     compositor: u64,
     metadata_endpoint: u64,
     decorations: Vec<Decoration>,
-    title_text: TextMeasurer,
+    title_text: Option<TextMeasurer>,
     work_area: Option<(Rect, f64)>,
     deferred_input: Option<wm::DeferredInput>,
     windows: Vec<NativeWindow>,
@@ -439,7 +439,7 @@ impl DecorationManager {
             compositor,
             metadata_endpoint,
             decorations: Vec::new(),
-            title_text: TextMeasurer::new(),
+            title_text: None,
             work_area: None,
             deferred_input: None,
             windows: Vec::new(),
@@ -639,7 +639,7 @@ fn create_decoration(
     width: u32,
     title: String,
     style: DecorationStyle,
-    text: &mut TextMeasurer,
+    text: &mut Option<TextMeasurer>,
 ) -> Result<Decoration, DecorationError> {
     let endpoint = ipc_create()?;
     let mut create = [0u8; 28];
@@ -694,7 +694,7 @@ fn attach_title_bar_buffer(
     interaction: WindowInteraction,
     active: bool,
     style: DecorationStyle,
-    text: &mut TextMeasurer,
+    text: &mut Option<TextMeasurer>,
 ) -> Result<TitleBarBuffer, DecorationError> {
     let pixel_count = (width as usize)
         .checked_mul(style.height as usize)
@@ -724,8 +724,11 @@ fn render_title_bar(
     interaction: WindowInteraction,
     active: bool,
     style: DecorationStyle,
-    text: &mut TextMeasurer,
+    text: &mut Option<TextMeasurer>,
 ) -> Result<Vec<u32>, DecorationError> {
+    // TextMeasurer checks the user's font registry on construction. Keep
+    // that filesystem access out of Binder's desktop-startup handshake.
+    let text = text.get_or_insert_with(TextMeasurer::new);
     let mut decoration = WindowDecoration::new(title, interaction).active(active).maximized(style.maximized);
     if style.integrated {
         decoration = decoration.integrated(Color::from_rgba_hex(style.background), style.separator);
@@ -771,7 +774,7 @@ fn render_title_bar(
 fn redraw_title_bar(
     compositor: u64,
     decoration: &mut Decoration,
-    text: &mut TextMeasurer,
+    text: &mut Option<TextMeasurer>,
 ) -> Result<(), DecorationError> {
     let rendered = render_title_bar(
         decoration.title.clone(),
@@ -811,7 +814,7 @@ fn handle_decoration_motion(
     compositor: u64,
     decoration: &mut Decoration,
     event: &[u8],
-    text: &mut TextMeasurer,
+    text: &mut Option<TextMeasurer>,
 ) -> Result<(), DecorationError> {
     let x = read_i32(event, 4).ok_or(DecorationError(5))?;
     let y = read_i32(event, 8).ok_or(DecorationError(5))?;
@@ -827,7 +830,7 @@ fn handle_decoration_button(
     compositor: u64,
     decoration: &mut Decoration,
     event: &[u8],
-    text: &mut TextMeasurer,
+    text: &mut Option<TextMeasurer>,
 ) -> Result<(), DecorationError> {
     if read_u32(event, 0) != Some(DECOR_EVENT_POINTER_BUTTON) {
         return Ok(());
