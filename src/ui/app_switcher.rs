@@ -197,7 +197,7 @@ impl<C: View> View for AppSwitcherLayer<C> {
         }
         let range = Self::visible_range(&state);
         let panel = Self::panel(bounds, range.len());
-        Surface::floating().radius(CornerRadius::Custom(super::desktop_metrics::PANEL_RADIUS))
+        Surface::floating()
             .paint(panel, context);
         for (local, index) in range.enumerate() {
             let entry = &state.entries[index];

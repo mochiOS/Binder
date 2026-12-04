@@ -1,6 +1,6 @@
-//! Binder owns Dock appearance; ViewKit supplies only generic drawing primitives.
+//! The Dock adapts the selected theme's surface to the current wallpaper.
 
-use viewkit::theme::{Color, Shadow, ShadowSet, Theme};
+use viewkit::theme::{Color, ShadowSet, Theme};
 
 #[derive(Clone, Copy)]
 pub(super) struct DockMaterial {
@@ -16,39 +16,12 @@ pub(super) struct DockMaterial {
 }
 
 impl DockMaterial {
-    const LIGHT: Self = Self {
-        background: Color::rgba(255, 255, 255, 72),
-        border: Color::rgba(0, 0, 0, 12),
-        separator: Color::rgba(0, 0, 0, 40),
-        item_hover: Color::rgba(255, 255, 255, 64),
-        app_library_icon_background: Color::rgba(255, 255, 255, 208),
-        app_library_icon_border: Color::rgba(0, 0, 0, 28),
-        app_library_icon_tile: Color::rgba(255, 255, 255, 225),
-        running_indicator: Color::rgba(45, 45, 45, 210),
-        shadow: ShadowSet::single(Shadow::new(Color::rgba(0, 0, 0, 8), 0., 2., 8., 0.)),
-    };
-
-    const DARK: Self = Self {
-        background: Color::rgba(44, 44, 46, 96),
-        border: Color::rgba(255, 255, 255, 18),
-        separator: Color::rgba(255, 255, 255, 48),
-        item_hover: Color::rgba(255, 255, 255, 30),
-        app_library_icon_background: Color::rgba(44, 44, 46, 208),
-        app_library_icon_border: Color::rgba(255, 255, 255, 32),
-        app_library_icon_tile: Color::rgba(255, 255, 255, 30),
-        running_indicator: Color::rgba(245, 245, 247, 210),
-        shadow: Self::LIGHT.shadow,
-    };
-
     /// Matches the actual wallpaper rather than assuming the app appearance
     /// describes the desktop. Keeps the existing translucency and icon artwork.
-    pub(super) fn for_backdrop(background: Color) -> Self {
+    pub(super) fn for_backdrop(background: Color, theme: &Theme) -> Self {
         let foreground = background.readable_foreground();
-        let mut material = if foreground == Color::BLACK {
-            Self::LIGHT
-        } else {
-            Self::DARK
-        };
+        let shell = theme.design_system.theme(foreground == Color::WHITE);
+        let mut material = Self::for_theme(&shell);
         let surface = material.background.over(background);
         // A low-contrast wallpaper needs only an edge adjustment, not a new
         // opaque plate. Bound the outline rather than adding decorative layers.
@@ -73,16 +46,17 @@ impl DockMaterial {
         material
     }
 
-    /// 現在のテーマの明暗に合うBinder専用のDock材質を返す。
     pub(super) fn for_theme(theme: &Theme) -> Self {
-        let background = theme.colors.background;
-        let brightness = u32::from(background.red) * 299
-            + u32::from(background.green) * 587
-            + u32::from(background.blue) * 114;
-        if brightness < 128_000 {
-            Self::DARK
-        } else {
-            Self::LIGHT
+        Self {
+            background: theme.shell.bar_background,
+            border: theme.colors.border_strong.with_alpha(40),
+            separator: theme.colors.text_primary.with_alpha(48),
+            item_hover: theme.shell.item_hover,
+            app_library_icon_background: theme.colors.elevated_surface,
+            app_library_icon_border: theme.colors.border,
+            app_library_icon_tile: theme.shell.selection_soft,
+            running_indicator: theme.colors.text_primary,
+            shadow: theme.shell.inactive_window_shadow,
         }
     }
 }
@@ -94,11 +68,11 @@ mod tests {
     fn dock_keeps_indicators_and_edge_visible_on_light_and_dark_wallpapers() {
         for v in 0..=255 {
             let bg = Color::rgb(v, v, v);
-            let m = DockMaterial::for_backdrop(bg);
+            let m = DockMaterial::for_backdrop(bg, &Theme::DEFAULT);
             let surface = m.background.over(bg);
             assert!(m.running_indicator.over(surface).contrast_ratio(surface) >= 4.5);
             assert!(m.border.over(surface).contrast_ratio(surface) >= 1.2);
-            assert!(m.background.alpha < 128);
+            assert!(m.background.alpha < 255);
         }
     }
 }

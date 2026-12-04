@@ -56,6 +56,7 @@ struct DecorationStyle {
     background: u32,
     integrated: bool,
     separator: bool,
+    maximized: bool,
     scale: f32,
 }
 impl Default for DecorationStyle {
@@ -65,6 +66,7 @@ impl Default for DecorationStyle {
             background: 0,
             integrated: false,
             separator: true,
+            maximized: false,
             scale: 1.0,
         }
     }
@@ -92,6 +94,13 @@ pub(super) struct DecorationManager {
 }
 
 impl DecorationManager {
+    pub(super) fn redraw_for_appearance(&mut self) -> Result<(), DecorationError> {
+        for decoration in &mut self.decorations {
+            redraw_title_bar(self.compositor, decoration)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn set_work_area(
         &mut self,
         area: Option<Rect>,
@@ -591,6 +600,8 @@ fn parse_window_event(event: &[u8]) -> Option<(u64, u32, String, DecorationStyle
         height: read_u32(event, 116).unwrap_or(TITLE_BAR_HEIGHT),
         background: read_u32(event, 124).unwrap_or(0),
         separator: read_u32(event, 128).unwrap_or(1) != 0,
+        maximized: read_u32(event, 24).and_then(viewkit::decoration::WindowState::from_raw)
+            == Some(viewkit::decoration::WindowState::Maximized),
         scale,
     };
     let height = read_u32(event, 16)?;
@@ -695,7 +706,7 @@ fn render_title_bar(
     active: bool,
     style: DecorationStyle,
 ) -> Result<Vec<u32>, DecorationError> {
-    let mut decoration = WindowDecoration::new(title, interaction).active(active);
+    let mut decoration = WindowDecoration::new(title, interaction).active(active).maximized(style.maximized);
     if style.integrated {
         decoration = decoration.integrated(Color::from_rgba_hex(style.background), style.separator);
     }
@@ -704,20 +715,8 @@ fn render_title_bar(
     let mut theme = Theme::current();
     if style.integrated {
         let c = Color::from_rgba_hex(style.background);
-        let linear = |v: u8| {
-            let s = f32::from(v) / 255.0;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let luminance = 0.2126 * linear(c.red) + 0.7152 * linear(c.green) + 0.0722 * linear(c.blue);
-        theme = if luminance > 0.179 {
-            Theme::LIGHT
-        } else {
-            Theme::DARK
-        };
+        theme = theme.design_system.theme(c.readable_foreground() == Color::WHITE)
+            .with_symbols(theme.symbols);
     }
     let mut context = PaintContext::new(
         &mut display_list,

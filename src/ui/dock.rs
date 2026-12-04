@@ -855,7 +855,7 @@ where
             self.backdrop.set(Some((now, dock, color)));
             color
         };
-        let material = DockMaterial::for_backdrop(background);
+        let material = DockMaterial::for_backdrop(background, context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(material.background))
             .radius(CornerRadius::Custom(DOCK_RADIUS))

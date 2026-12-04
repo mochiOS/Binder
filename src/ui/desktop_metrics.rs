@@ -30,7 +30,6 @@ pub(crate) const CONTROL_WIDTH: f32 = CONTROL_SIZE * 3.0 + CONTROL_GAP * 2.0;
 pub(crate) const CONTROL_SLIDER_HEIGHT: f32 = CONTROL_SIZE * 2.0 + CONTROL_GAP;
 
 // Static chrome refinements: layout dimensions above remain the imported mock values.
-pub(crate) const PANEL_RADIUS: f32 = 22.0;
 pub(crate) const PANEL_PADDING: f32 = 8.0;
 pub(crate) const STATUS_HEIGHT: f32 = 34.0;
 pub(crate) const STATUS_FONT_SIZE: f32 = 14.0;

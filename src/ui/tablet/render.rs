@@ -850,7 +850,7 @@ impl TabletShell {
         let background = context
             .display_list
             .sample_background(geometry.dock, context.theme.shell.window_background);
-        let material = super::super::dock_material::DockMaterial::for_backdrop(background);
+        let material = super::super::dock_material::DockMaterial::for_backdrop(background, context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(material.background))
             .radius(CornerRadius::Custom(

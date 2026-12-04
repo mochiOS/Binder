@@ -248,7 +248,7 @@ impl<C: View> StatusAreaLayer<C> {
                 .set(Some((now, region, background)));
             background
         };
-        if self.bar.set_backdrop(background) {
+        if self.bar.set_backdrop(background, context.theme) {
             // A window's damage may cover only half of the pill. Repaint the
             // whole group once when its common foreground changes.
             context.request_redraw_in_at(region, now);

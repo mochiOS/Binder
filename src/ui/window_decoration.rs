@@ -1,5 +1,3 @@
-use std::sync::OnceLock;
-
 use crate::window::{WindowControl, WindowInteraction};
 use viewkit::{
     prelude::*,
@@ -18,6 +16,7 @@ pub(crate) struct WindowDecoration {
     title: String,
     interaction: WindowInteraction,
     active: bool,
+    maximized: bool,
     controls_only: bool,
     background: Option<Color>,
     separator: bool,
@@ -29,6 +28,7 @@ impl WindowDecoration {
             title: title.into(),
             interaction,
             active: true,
+            maximized: false,
             controls_only: false,
             background: None,
             separator: true,
@@ -37,6 +37,11 @@ impl WindowDecoration {
 
     pub(crate) fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    pub(crate) fn maximized(mut self, maximized: bool) -> Self {
+        self.maximized = maximized;
         self
     }
 
@@ -66,17 +71,22 @@ impl WindowDecoration {
         hovered: bool,
         pressed: bool,
         active: bool,
-        icon: ControlIcon,
+        symbol: SymbolName,
         context: &mut PaintContext<'_>,
     ) {
-        let background = if pressed && hovered {
+        let close = symbol == SymbolName::X;
+        let background = if close && hovered {
+            if pressed { context.theme.shell.close_pressed } else { context.theme.shell.close_hover }
+        } else if pressed && hovered {
             context.theme.shell.title_bar_border
         } else if hovered {
             context.theme.shell.control_hover
         } else {
             Color::TRANSPARENT
         };
-        let foreground = if active || hovered {
+        let foreground = if close && hovered {
+            background.readable_foreground()
+        } else if active || hovered {
             context.theme.shell.control
         } else {
             context.theme.shell.inactive_control
@@ -95,7 +105,7 @@ impl WindowDecoration {
             icon_size,
         );
 
-        control_icon(icon, foreground).paint(icon_bounds, context);
+        Icon::new(symbol).size(icon_size).color(foreground).paint(icon_bounds, context);
     }
 }
 
@@ -164,7 +174,7 @@ impl View for WindowDecoration {
             minimize_hovered,
             minimize_hovered && self.interaction.pressed == Some(WindowControl::Minimize),
             self.active,
-            ControlIcon::Minimize,
+            SymbolName::Minus,
             context,
         );
 
@@ -173,7 +183,7 @@ impl View for WindowDecoration {
             maximize_hovered,
             maximize_hovered && self.interaction.pressed == Some(WindowControl::Maximize),
             self.active,
-            ControlIcon::Maximize,
+            if self.maximized { SymbolName::WindowRestore } else { SymbolName::WindowMaximize },
             context,
         );
 
@@ -182,7 +192,7 @@ impl View for WindowDecoration {
             close_hovered,
             close_hovered && self.interaction.pressed == Some(WindowControl::Close),
             self.active,
-            ControlIcon::Close,
+            SymbolName::X,
             context,
         );
     }
@@ -213,49 +223,6 @@ fn title_bounds(bounds: Rect, width: f32, gap: f32) -> (Rect, bool) {
             false,
         )
     }
-}
-
-#[derive(Clone, Copy)]
-enum ControlIcon {
-    Minimize,
-    Maximize,
-    Close,
-}
-
-fn control_icon(icon: ControlIcon, color: Color) -> Svg {
-    static CLOSE: OnceLock<SvgData> = OnceLock::new();
-
-    static MAXIMIZE: OnceLock<SvgData> = OnceLock::new();
-
-    static MINIMIZE: OnceLock<SvgData> = OnceLock::new();
-
-    let data = match icon {
-        ControlIcon::Close => CLOSE.get_or_init(|| {
-            SvgData::decode(include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/resources/close.svg",
-            )))
-            .expect("resources/close.svg is invalid")
-        }),
-
-        ControlIcon::Maximize => MAXIMIZE.get_or_init(|| {
-            SvgData::decode(include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/resources/maximize.svg",
-            )))
-            .expect("resources/maximize.svg is invalid")
-        }),
-
-        ControlIcon::Minimize => MINIMIZE.get_or_init(|| {
-            SvgData::decode(include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/resources/minimize.svg",
-            )))
-            .expect("resources/minimize.svg is invalid")
-        }),
-    };
-
-    Svg::new(data.clone()).tint(color)
 }
 
 pub(crate) fn title_bar_bounds(frame: Rect) -> Rect {

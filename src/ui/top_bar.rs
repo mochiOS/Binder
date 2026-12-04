@@ -258,25 +258,16 @@ impl SystemBar {
             ),
         ]
     }
-    pub(crate) fn set_backdrop(&self, background: Color) -> bool {
+    pub(crate) fn set_backdrop(&self, background: Color, theme: &Theme) -> bool {
         let previous = self.palette.get().foreground;
         let foreground = if background.contrast_ratio(previous) >= 4.5 {
             previous
         } else {
             background.readable_foreground()
         };
-        let dark_text = foreground == Color::BLACK;
         let palette = ChromePalette {
-            foreground: if dark_text {
-                Color::BLACK
-            } else {
-                Color::WHITE
-            },
-            background: if dark_text {
-                Color::rgba(255, 255, 255, 64)
-            } else {
-                Color::rgba(0, 0, 0, 96)
-            },
+            foreground,
+            background: theme.design_system.theme(foreground == Color::WHITE).shell.bar_background,
         };
         let changed = self.palette.get() != palette;
         self.palette.set(palette);
@@ -693,7 +684,7 @@ mod tests {
             (Color::WHITE, Color::BLACK, Color::rgba(255, 255, 255, 64)),
             (Color::BLACK, Color::WHITE, Color::rgba(0, 0, 0, 96)),
         ] {
-            bar.set_backdrop(background);
+            bar.set_backdrop(background, &Theme::DEFAULT);
             bar.hovered.set(true);
             list.clear();
             bar.paint(

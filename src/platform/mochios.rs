@@ -749,6 +749,9 @@ impl DesktopPlatform for MochiOsPlatform {
     fn reload_appearance(&mut self) -> Result<bool, PlatformError> {
         #[cfg(target_os = "mochios")]
         {
+            if let Some(manager) = self.decoration_manager.as_mut() {
+                manager.redraw_for_appearance().map_err(|_| PlatformError::TransportFailure)?;
+            }
             if let Some(background) = &self.desktop_background {
                 background
                     .reload()

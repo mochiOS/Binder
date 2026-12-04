@@ -156,7 +156,8 @@ pub(crate) fn view(
 
     let mut decoration =
         window_decoration::WindowDecoration::new(window.title.clone(), window.interaction)
-            .active(focused);
+            .active(focused)
+            .maximized(window.restore_frame.is_some());
     if let Some(config) = window.decoration.filter(|_| window.integrated()) {
         decoration = decoration.integrated(config.background, config.separator);
     }
@@ -303,7 +304,7 @@ mod dock_corner_tests {
             WINDOW_CORNER_RADIUS,
             super::super::desktop_metrics::DOCK_RADIUS
         );
-        assert_eq!(WINDOW_CORNER_RADIUS, 26.5);
+        assert_eq!(WINDOW_CORNER_RADIUS, 16.0);
         let rect = Rect::new(0., 0., 200., 100.);
         let shared = viewkit::continuous_corner::shape(
             rect,

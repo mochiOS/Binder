@@ -262,7 +262,7 @@ impl<C: View> ControlCenterLayer<C> {
         if detail { panel } else { panel.expanded(metrics::PANEL_PADDING) }
     }
     fn contains_panel(&self, panel: Rect, position: Point) -> bool {
-        Self::surface_rect(panel, self.detail.get().is_some()).contains_rounded(metrics::PANEL_RADIUS, position)
+        Self::surface_rect(panel, self.detail.get().is_some()).contains_rounded(Theme::current().radius.card, position)
     }
     fn edit_rect(panel: Rect) -> Rect {
         Rect::new(
@@ -927,7 +927,7 @@ impl<C: View> ControlCenterLayer<C> {
         detail: Option<ControlCenterDetail>,
         context: &mut PaintContext<'_>,
     ) {
-        Surface::floating().radius(CornerRadius::Custom(metrics::PANEL_RADIUS))
+        Surface::floating()
             .paint(Self::surface_rect(panel, detail.is_some()), context);
         if let Some(detail) = detail {
             match detail {
@@ -1362,7 +1362,7 @@ mod tests {
                 assert!(surface.origin.x + surface.size.width <= bounds.size.width - metrics::CHROME_RIGHT);
                 let mut list=DisplayList::new();let mut text=TextMeasurer::new();
                 layer.paint_panel(panel,&[],detail,&mut PaintContext::new(&mut list,&theme,&theme.typography,&mut text));
-                assert!(list.commands().iter().any(|cmd| matches!(cmd,DrawCommand::FillRoundedRect {rect,color,radius} if *rect==surface && *color==theme.surface.floating_background && *radius==metrics::PANEL_RADIUS)));
+                assert!(list.commands().iter().any(|cmd| matches!(cmd,DrawCommand::FillRoundedRect {rect,color,radius} if *rect==surface && *color==theme.surface.floating_background && *radius==theme.radius.card)));
             }
         }
     }

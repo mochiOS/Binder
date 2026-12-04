@@ -500,7 +500,6 @@ where
             page_count > 1,
         );
         Surface::floating()
-            .radius(CornerRadius::Custom(super::desktop_metrics::PANEL_RADIUS))
             .paint(panel, context);
         Text::styled("Applications", TextRole::TitleSmall).paint(
             Rect::new(panel.origin.x + 34.0, panel.origin.y + 24.0, 300.0, 36.0),
