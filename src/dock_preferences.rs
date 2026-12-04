@@ -25,17 +25,27 @@ fn config_path() -> std::path::PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DockPreferences {
     pinned: Vec<String>,
+    loading: bool,
 }
 
 impl Default for DockPreferences {
     fn default() -> Self {
         Self {
             pinned: DEFAULT_PINNED.iter().map(|id| String::from(*id)).collect(),
+            loading: false,
         }
     }
 }
 
 impl DockPreferences {
+    #[cfg(any(test, target_os = "mochios"))]
+    pub(crate) fn loading() -> Self {
+        Self {
+            loading: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn load() -> Self {
         fs::read_to_string(config_path())
             .ok()
@@ -52,7 +62,7 @@ impl DockPreferences {
     }
 
     pub(crate) fn pin(&mut self, bundle_id: &str) -> bool {
-        if !valid_bundle_id(bundle_id) || self.is_pinned(bundle_id) {
+        if self.loading || !valid_bundle_id(bundle_id) || self.is_pinned(bundle_id) {
             return false;
         }
         self.pinned.push(bundle_id.to_string());
@@ -60,6 +70,9 @@ impl DockPreferences {
     }
 
     pub(crate) fn unpin(&mut self, bundle_id: &str) -> bool {
+        if self.loading {
+            return false;
+        }
         let Some(index) = self
             .pinned
             .iter()
@@ -72,7 +85,7 @@ impl DockPreferences {
     }
 
     pub(crate) fn move_pin(&mut self, from: usize, to: usize) -> bool {
-        if from >= self.pinned.len() || to >= self.pinned.len() || from == to {
+        if self.loading || from >= self.pinned.len() || to >= self.pinned.len() || from == to {
             return false;
         }
         let bundle_id = self.pinned.remove(from);
@@ -91,6 +104,9 @@ impl DockPreferences {
     }
 
     pub(crate) fn save(&self) -> io::Result<()> {
+        if self.loading {
+            return Ok(());
+        }
         let path = &config_path();
         let Some(parent) = path.parent() else {
             return Err(io::Error::new(
@@ -116,7 +132,10 @@ impl DockPreferences {
             .filter(|id| valid_bundle_id(id) && seen.insert((*id).to_string()))
             .map(String::from)
             .collect();
-        Self { pinned }
+        Self {
+            pinned,
+            loading: false,
+        }
     }
 }
 

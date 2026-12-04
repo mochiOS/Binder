@@ -31,6 +31,8 @@ pub struct BinderApp {
     window_resize: State<Option<WindowResize>>,
     apps: State<Vec<AppInfo>>,
     startup_catalog_pending: Cell<bool>,
+    #[cfg(target_os = "mochios")]
+    _startup_preferences: Option<viewkit::dispatch::UiSubscription>,
     dock_hovered_app: Rc<Cell<Option<usize>>>,
     dock_pressed_app: Rc<Cell<Option<usize>>>,
     dock_pointer: Rc<Cell<Option<Point>>>,
@@ -102,6 +104,9 @@ impl App for BinderApp {
             notification_center_interaction: Rc::new(
                 crate::ui::notification_center::NotificationCenterInteraction::default(),
             ),
+            #[cfg(target_os = "mochios")]
+            control_center_preferences: Rc::new(RefCell::new(ControlCenterPreferences::loading())),
+            #[cfg(not(target_os = "mochios"))]
             control_center_preferences: Rc::new(RefCell::new(ControlCenterPreferences::load())),
             control_center_interaction: Rc::new(RefCell::new(
                 crate::ui::control_center::ControlCenterInteraction::default(),
@@ -114,6 +119,8 @@ impl App for BinderApp {
             window_resize: State::new(None),
             apps,
             startup_catalog_pending: Cell::new(startup_catalog_pending),
+            #[cfg(target_os = "mochios")]
+            _startup_preferences: None,
             dock_hovered_app: Rc::new(Cell::new(None)),
             dock_pressed_app: Rc::new(Cell::new(None)),
             dock_pointer: Rc::new(Cell::new(None)),
@@ -122,6 +129,9 @@ impl App for BinderApp {
                 crate::ui::status_area::StatusAreaInteraction::default(),
             ),
             dock_running_apps: State::new(Vec::new()),
+            #[cfg(target_os = "mochios")]
+            dock_preferences: State::new(DockPreferences::loading()),
+            #[cfg(not(target_os = "mochios"))]
             dock_preferences: State::new(DockPreferences::load()),
             app_library_open: State::new(false),
             app_switcher: Rc::new(RefCell::new(
@@ -173,6 +183,20 @@ impl App for BinderApp {
 
     fn first_frame_presented(&mut self) {
         self.platform.borrow_mut().first_frame_presented();
+        #[cfg(target_os = "mochios")]
+        match crate::startup_preferences::load(
+            self.dock_preferences.clone(),
+            Rc::clone(&self.control_center_preferences),
+        ) {
+            Ok(subscription) => self._startup_preferences = Some(subscription),
+            Err(error) => {
+                let _ = mochi_user_platform::logger::write_status_fmt(format_args!(
+                    "Binder.app: could not start loading desktop preferences: {error}\n"
+                ));
+                self.dock_preferences.set_if_changed(DockPreferences::load());
+                *self.control_center_preferences.borrow_mut() = ControlCenterPreferences::load();
+            }
+        }
     }
 
     fn body(&self, _context: &ViewContext) -> Self::Body {

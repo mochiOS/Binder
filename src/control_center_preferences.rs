@@ -23,14 +23,25 @@ pub(crate) struct ControlCenterPreferences {
     placements: BTreeMap<String, StatusItemPlacement>,
     storage_path: Option<std::path::PathBuf>,
     always_show_status: bool,
+    loading: bool,
 }
 
 impl ControlCenterPreferences {
+    #[cfg(any(test, target_os = "mochios"))]
+    pub(crate) fn loading() -> Self {
+        Self {
+            loading: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn always_show_status(&self) -> bool {
         self.always_show_status
     }
     pub(crate) fn set_always_show_status(&mut self, value: bool) {
-        self.always_show_status = value;
+        if !self.loading {
+            self.always_show_status = value;
+        }
     }
     #[cfg(test)]
     pub(crate) fn with_test_storage(path: std::path::PathBuf) -> Self {
@@ -75,7 +86,7 @@ impl ControlCenterPreferences {
         self.placements.get(id) == Some(&StatusItemPlacement::Hidden)
     }
     pub(crate) fn set_placement(&mut self, id: &str, placement: StatusItemPlacement) -> bool {
-        if !valid_id(id) || self.placements.get(id) == Some(&placement) {
+        if self.loading || !valid_id(id) || self.placements.get(id) == Some(&placement) {
             return false;
         }
         self.placements.insert(id.to_owned(), placement);
@@ -93,7 +104,7 @@ impl ControlCenterPreferences {
     }
 
     pub(crate) fn move_before(&mut self, from: &str, to: &str, available: &[String]) -> bool {
-        if from == to {
+        if self.loading || from == to {
             return false;
         }
         let mut order = self.ordered_ids(available.iter().map(String::as_str));
@@ -115,6 +126,9 @@ impl ControlCenterPreferences {
     }
 
     pub(crate) fn move_by(&mut self, id: &str, offset: isize, available: &[String]) -> bool {
+        if self.loading {
+            return false;
+        }
         let mut order = self.ordered_ids(available.iter().map(String::as_str));
         let Some(index) = order.iter().position(|candidate| candidate == id) else {
             return false;
@@ -141,6 +155,9 @@ impl ControlCenterPreferences {
     }
 
     pub(crate) fn save(&self) -> io::Result<()> {
+        if self.loading {
+            return Ok(());
+        }
         let default_path = config_path();
         let path = self.storage_path.as_ref().unwrap_or(&default_path);
         let Some(parent) = path.parent() else {
