@@ -141,6 +141,9 @@ impl DecorationManager {
             }
             self.windows.clear();
         }
+        if self.work_area.is_none() != area.is_none() {
+            subscribe_to_windows(self.compositor, self.metadata_endpoint, area.is_none())?;
+        }
         self.work_area = area.map(|area| (area, scale));
         Ok(())
     }
@@ -430,10 +433,7 @@ impl DecorationManager {
     pub(super) fn connect() -> Result<Self, DecorationError> {
         let compositor = find_compositor()?;
         let metadata_endpoint = ipc_create()?;
-        let mut request = [0u8; 12];
-        put_u32(&mut request, 0, OP_DECOR_SUBSCRIBE)?;
-        put_u64(&mut request, 4, metadata_endpoint)?;
-        ipc_call_status(compositor, &request)?;
+        subscribe_to_windows(compositor, metadata_endpoint, true)?;
         Ok(Self {
             compositor,
             metadata_endpoint,
@@ -554,6 +554,18 @@ impl DecorationManager {
             _ => Ok(false),
         }
     }
+}
+
+fn subscribe_to_windows(
+    compositor: u64,
+    metadata_endpoint: u64,
+    synchronize_opening: bool,
+) -> Result<(), DecorationError> {
+    let mut request = [0u8; 16];
+    put_u32(&mut request, 0, OP_DECOR_SUBSCRIBE)?;
+    put_u64(&mut request, 4, metadata_endpoint)?;
+    put_u32(&mut request, 12, u32::from(synchronize_opening))?;
+    ipc_call_status(compositor, &request)
 }
 
 fn find_compositor() -> Result<u64, DecorationError> {
