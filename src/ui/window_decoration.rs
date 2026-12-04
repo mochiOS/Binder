@@ -74,9 +74,16 @@ impl WindowDecoration {
         symbol: SymbolName,
         context: &mut PaintContext<'_>,
     ) {
+        let material = context.theme.design_system == DesignSystem::Material3Expressive;
         let close = symbol == SymbolName::X;
         let background = if close && hovered {
-            if pressed { context.theme.shell.close_pressed } else { context.theme.shell.close_hover }
+            if pressed {
+                context.theme.shell.close_pressed
+            } else {
+                context.theme.shell.close_hover
+            }
+        } else if material && pressed {
+            context.theme.shell.control.with_alpha(38)
         } else if pressed && hovered {
             context.theme.shell.title_bar_border
         } else if hovered {
@@ -92,12 +99,25 @@ impl WindowDecoration {
             context.theme.shell.inactive_control
         };
 
+        let face = if material {
+            bounds.expanded(-1.0)
+        } else {
+            bounds
+        };
         Rectangle::new()
             .color(RectangleColor::Custom(background))
-            .radius(CornerRadius::Full)
-            .paint(bounds, context);
+            .radius(if material && pressed {
+                CornerRadius::Small
+            } else {
+                CornerRadius::Full
+            })
+            .paint(face, context);
 
-        let icon_size = metrics::CONTROL_ICON_SIZE as f32;
+        let icon_size = if material {
+            16.0
+        } else {
+            metrics::CONTROL_ICON_SIZE as f32
+        };
         let icon_bounds = Rect::new(
             bounds.origin.x + (bounds.size.width - icon_size) / 2.0,
             bounds.origin.y + (bounds.size.height - icon_size) / 2.0,
@@ -105,7 +125,10 @@ impl WindowDecoration {
             icon_size,
         );
 
-        Icon::new(symbol).size(icon_size).color(foreground).paint(icon_bounds, context);
+        Icon::new(symbol)
+            .size(icon_size)
+            .color(foreground)
+            .paint(icon_bounds, context);
     }
 }
 
@@ -115,30 +138,43 @@ impl View for WindowDecoration {
     }
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
+        let material = context.theme.design_system == DesignSystem::Material3Expressive;
+        let shell = context.theme.shell;
+        let surface = self.background.unwrap_or(if material && self.active {
+            shell.window_background
+        } else {
+            shell.title_bar_background
+        });
         Rectangle::new()
-            .color(RectangleColor::Custom(
-                self.background
-                    .unwrap_or(context.theme.shell.title_bar_background),
-            ))
+            .color(RectangleColor::Custom(surface))
             .radius(CornerRadius::None)
             .paint(bounds, context);
 
-        let border_bounds = Rect::new(
-            bounds.origin.x,
-            bounds.origin.y + bounds.size.height - 1.0,
-            bounds.size.width,
-            1.0,
-        );
-
-        if self.separator {
+        if self.separator && (!material || self.controls_only) {
+            let border_bounds = Rect::new(
+                bounds.origin.x,
+                bounds.origin.y + bounds.size.height - 1.0,
+                bounds.size.width,
+                1.0,
+            );
+            let separator = if material {
+                shell.control.with_alpha(26)
+            } else {
+                shell.title_bar_border
+            };
             Rectangle::new()
-                .color(RectangleColor::Custom(context.theme.shell.title_bar_border))
+                .color(RectangleColor::Custom(separator))
                 .paint(border_bounds, context);
         }
 
         if !self.controls_only {
-            let title = Text::styled(self.title.clone(), TextRole::Label)
-                .weight(context.typography.label.weight.0)
+            let title_role = if material {
+                TextRole::TitleSmall
+            } else {
+                TextRole::Label
+            };
+            let title = Text::styled(self.title.clone(), title_role)
+                .weight(context.typography.style(title_role).weight.0)
                 .center_visible_ink(true)
                 .color(if self.active {
                     context.theme.shell.primary_text
@@ -163,6 +199,16 @@ impl View for WindowDecoration {
                 .paint(title_bounds.0, context);
         }
 
+        let controls = [0, 1, 2]
+            .map(|index| Self::control_bounds_with_height(bounds, index, bounds.size.height));
+        if material && self.active && bounds.size.width >= CONTROLS_WIDTH {
+            let plate = controls[0].union(controls[2]).expanded(-1.0);
+            Rectangle::new()
+                .color(RectangleColor::Custom(shell.control.with_alpha(13)))
+                .radius(CornerRadius::Full)
+                .paint(plate, context);
+        }
+
         let minimize_hovered = self.interaction.hovered == Some(WindowControl::Minimize);
 
         let maximize_hovered = self.interaction.hovered == Some(WindowControl::Maximize);
@@ -170,7 +216,7 @@ impl View for WindowDecoration {
         let close_hovered = self.interaction.hovered == Some(WindowControl::Close);
 
         Self::paint_control(
-            Self::control_bounds_with_height(bounds, 0, bounds.size.height),
+            controls[0],
             minimize_hovered,
             minimize_hovered && self.interaction.pressed == Some(WindowControl::Minimize),
             self.active,
@@ -179,16 +225,20 @@ impl View for WindowDecoration {
         );
 
         Self::paint_control(
-            Self::control_bounds_with_height(bounds, 1, bounds.size.height),
+            controls[1],
             maximize_hovered,
             maximize_hovered && self.interaction.pressed == Some(WindowControl::Maximize),
             self.active,
-            if self.maximized { SymbolName::WindowRestore } else { SymbolName::WindowMaximize },
+            if self.maximized {
+                SymbolName::WindowRestore
+            } else {
+                SymbolName::WindowMaximize
+            },
             context,
         );
 
         Self::paint_control(
-            Self::control_bounds_with_height(bounds, 2, bounds.size.height),
+            controls[2],
             close_hovered,
             close_hovered && self.interaction.pressed == Some(WindowControl::Close),
             self.active,
@@ -361,5 +411,64 @@ mod tests {
             assert!(list.commands().iter().any(|cmd| matches!(cmd,DrawCommand::FillRect {color,..} if *color==theme.shell.title_bar_background)));
             assert!(list.commands().iter().any(|cmd| matches!(cmd,DrawCommand::DrawText {command} if command.text=="Calculator" && command.bounds.size.width>0. && command.weight==theme.typography.label.weight.0 && command.color==theme.shell.primary_text)));
         }
+    }
+
+    #[test]
+    fn material_title_and_controls_share_a_surface_without_a_full_width_divider() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, TITLE_BAR_HEIGHT);
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let mut list = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            WindowDecoration::new("Settings", WindowInteraction::default()).paint(
+                bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+            );
+            assert!(list.commands().iter().any(|cmd| matches!(cmd,
+                DrawCommand::FillRect { rect, color }
+                    if *rect == bounds && *color == theme.shell.window_background)));
+            assert!(!list.commands().iter().any(|cmd| matches!(cmd,
+                DrawCommand::FillRect { rect, .. } if rect.size.width == 400.0 && rect.size.height == 1.0)));
+            assert!(list.commands().iter().any(|cmd| matches!(cmd,
+                DrawCommand::FillRoundedRect { color, .. } if *color == theme.shell.control.with_alpha(13))));
+            assert!(list.commands().iter().any(|cmd| matches!(cmd,
+                DrawCommand::DrawText { command } if command.weight == theme.typography.title_small.weight.0)));
+            let plate = theme
+                .shell
+                .control
+                .with_alpha(13)
+                .over(theme.shell.window_background);
+            assert!(theme.shell.control.contrast_ratio(plate) >= 4.5);
+            assert!(
+                theme
+                    .shell
+                    .inactive_control
+                    .contrast_ratio(theme.shell.title_bar_background)
+                    >= 4.5
+            );
+        }
+    }
+
+    #[test]
+    fn material_integrated_decoration_honors_application_surface_and_divider() {
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut list = DisplayList::new();
+        let mut text = TextMeasurer::new();
+        let surface = Color::from_rgb_hex(0xE4E9EC);
+        WindowDecoration::new("App", WindowInteraction::default())
+            .integrated(surface, true)
+            .paint(
+                Rect::new(0.0, 0.0, 400.0, 48.0),
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+            );
+        assert!(list.commands().iter().any(|cmd| matches!(cmd,
+            DrawCommand::FillRect { rect, color } if rect.size.height == 48.0 && *color == surface)));
+        assert!(list.commands().iter().any(|cmd| matches!(cmd,
+            DrawCommand::FillRect { rect, color } if rect.origin.y == 47.0 && *color == theme.shell.control.with_alpha(26))));
+        assert!(
+            !list
+                .commands()
+                .iter()
+                .any(|cmd| matches!(cmd, DrawCommand::DrawText { .. }))
+        );
     }
 }
