@@ -88,6 +88,7 @@ pub(super) struct DecorationManager {
     compositor: u64,
     metadata_endpoint: u64,
     decorations: Vec<Decoration>,
+    title_text: TextMeasurer,
     work_area: Option<(Rect, f64)>,
     deferred_input: Option<wm::DeferredInput>,
     windows: Vec<NativeWindow>,
@@ -96,7 +97,7 @@ pub(super) struct DecorationManager {
 impl DecorationManager {
     pub(super) fn redraw_for_appearance(&mut self) -> Result<(), DecorationError> {
         for decoration in &mut self.decorations {
-            redraw_title_bar(self.compositor, decoration)?;
+            redraw_title_bar(self.compositor, decoration, &mut self.title_text)?;
         }
         Ok(())
     }
@@ -438,6 +439,7 @@ impl DecorationManager {
             compositor,
             metadata_endpoint,
             decorations: Vec::new(),
+            title_text: TextMeasurer::new(),
             work_area: None,
             deferred_input: None,
             windows: Vec::new(),
@@ -481,6 +483,7 @@ impl DecorationManager {
                                 decoration.interaction,
                                 decoration.active,
                                 style,
+                                &mut self.title_text,
                             )?;
                             token_request(self.compositor, OP_DAMAGE, decoration.surface)?;
                             token_request(self.compositor, OP_COMMIT, decoration.surface)?;
@@ -489,7 +492,7 @@ impl DecorationManager {
                             decoration.title = title;
                         } else if decoration.title != title {
                             decoration.title = title;
-                            redraw_title_bar(self.compositor, decoration)?;
+                            redraw_title_bar(self.compositor, decoration, &mut self.title_text)?;
                         }
                     } else {
                         self.decorations.push(create_decoration(
@@ -498,6 +501,7 @@ impl DecorationManager {
                             width,
                             title,
                             style,
+                            &mut self.title_text,
                         )?);
                     }
                 }
@@ -510,7 +514,7 @@ impl DecorationManager {
                     let active = kind == EVENT_FOCUS_GAINED;
                     if decoration.active != active {
                         decoration.active = active;
-                        redraw_title_bar(self.compositor, decoration)?;
+                        redraw_title_bar(self.compositor, decoration, &mut self.title_text)?;
                     }
                     return Ok(true);
                 }
@@ -523,7 +527,7 @@ impl DecorationManager {
                     .iter_mut()
                     .find(|decoration| decoration.window == window)
                 {
-                    handle_decoration_button(self.compositor, decoration, event)?;
+                    handle_decoration_button(self.compositor, decoration, event, &mut self.title_text)?;
                 }
                 Ok(true)
             }
@@ -534,7 +538,7 @@ impl DecorationManager {
                     .iter_mut()
                     .find(|decoration| decoration.window == window)
                 {
-                    handle_decoration_motion(self.compositor, decoration, event)?;
+                    handle_decoration_motion(self.compositor, decoration, event, &mut self.title_text)?;
                 }
                 Ok(true)
             }
@@ -547,7 +551,7 @@ impl DecorationManager {
                     && decoration.interaction != WindowInteraction::default()
                 {
                     decoration.interaction = WindowInteraction::default();
-                    redraw_title_bar(self.compositor, decoration)?;
+                    redraw_title_bar(self.compositor, decoration, &mut self.title_text)?;
                 }
                 Ok(true)
             }
@@ -635,6 +639,7 @@ fn create_decoration(
     width: u32,
     title: String,
     style: DecorationStyle,
+    text: &mut TextMeasurer,
 ) -> Result<Decoration, DecorationError> {
     let endpoint = ipc_create()?;
     let mut create = [0u8; 28];
@@ -654,6 +659,7 @@ fn create_decoration(
         interaction,
         false,
         style,
+        text,
     )?;
     token_request(compositor, OP_DAMAGE, surface)?;
 
@@ -688,11 +694,12 @@ fn attach_title_bar_buffer(
     interaction: WindowInteraction,
     active: bool,
     style: DecorationStyle,
+    text: &mut TextMeasurer,
 ) -> Result<TitleBarBuffer, DecorationError> {
     let pixel_count = (width as usize)
         .checked_mul(style.height as usize)
         .ok_or(DecorationError(22))?;
-    let rendered = render_title_bar(title, width, interaction, active, style)?;
+    let rendered = render_title_bar(title, width, interaction, active, style, text)?;
     if rendered.len() != pixel_count {
         return Err(DecorationError(5));
     }
@@ -717,13 +724,13 @@ fn render_title_bar(
     interaction: WindowInteraction,
     active: bool,
     style: DecorationStyle,
+    text: &mut TextMeasurer,
 ) -> Result<Vec<u32>, DecorationError> {
     let mut decoration = WindowDecoration::new(title, interaction).active(active).maximized(style.maximized);
     if style.integrated {
         decoration = decoration.integrated(Color::from_rgba_hex(style.background), style.separator);
     }
     let mut display_list = DisplayList::new();
-    let mut text_measurer = TextMeasurer::new();
     let mut theme = Theme::current();
     if style.integrated {
         let c = Color::from_rgba_hex(style.background);
@@ -734,7 +741,7 @@ fn render_title_bar(
         &mut display_list,
         &theme,
         &theme.typography,
-        &mut text_measurer,
+        text,
     );
     context.with_presentation(
         viewkit::draw_command::PaintTransform {
@@ -757,17 +764,22 @@ fn render_title_bar(
         },
     );
     drop(context);
-    viewkit::platform::mochios::render_offscreen_xrgb(&display_list, width, style.height)
+    viewkit::platform::mochios::render_offscreen_xrgb_with_text(&display_list, width, style.height, text)
         .map_err(|_| DecorationError(5))
 }
 
-fn redraw_title_bar(compositor: u64, decoration: &mut Decoration) -> Result<(), DecorationError> {
+fn redraw_title_bar(
+    compositor: u64,
+    decoration: &mut Decoration,
+    text: &mut TextMeasurer,
+) -> Result<(), DecorationError> {
     let rendered = render_title_bar(
         decoration.title.clone(),
         decoration.width,
         decoration.interaction,
         decoration.active,
         decoration.style,
+        text,
     )?;
     let pixel_count = (decoration.width as usize)
         .checked_mul(decoration.style.height as usize)
@@ -799,13 +811,14 @@ fn handle_decoration_motion(
     compositor: u64,
     decoration: &mut Decoration,
     event: &[u8],
+    text: &mut TextMeasurer,
 ) -> Result<(), DecorationError> {
     let x = read_i32(event, 4).ok_or(DecorationError(5))?;
     let y = read_i32(event, 8).ok_or(DecorationError(5))?;
     let hovered = control_at(decoration, x, y);
     if decoration.interaction.hovered != hovered {
         decoration.interaction.hovered = hovered;
-        redraw_title_bar(compositor, decoration)?;
+        redraw_title_bar(compositor, decoration, text)?;
     }
     Ok(())
 }
@@ -814,6 +827,7 @@ fn handle_decoration_button(
     compositor: u64,
     decoration: &mut Decoration,
     event: &[u8],
+    text: &mut TextMeasurer,
 ) -> Result<(), DecorationError> {
     if read_u32(event, 0) != Some(DECOR_EVENT_POINTER_BUTTON) {
         return Ok(());
@@ -831,7 +845,7 @@ fn handle_decoration_button(
         if let Some(control) = control {
             decoration.interaction.hovered = Some(control);
             decoration.interaction.pressed = Some(control);
-            return redraw_title_bar(compositor, decoration);
+            return redraw_title_bar(compositor, decoration, text);
         }
         let serial = read_u64(event, 24)
             .filter(|serial| *serial != 0)
@@ -849,7 +863,7 @@ fn handle_decoration_button(
     decoration.interaction.hovered = control;
     decoration.interaction.pressed = None;
     if pressed.is_some() {
-        redraw_title_bar(compositor, decoration)?;
+        redraw_title_bar(compositor, decoration, text)?;
     }
     if pressed != control {
         return Ok(());
