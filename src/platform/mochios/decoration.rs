@@ -76,12 +76,46 @@ struct Decoration {
     window: u64,
     endpoint: u64,
     width: u32,
+    geometry_generation: u32,
     surface: u64,
     buffer: TitleBarBuffer,
     title: String,
     interaction: WindowInteraction,
     active: bool,
     style: DecorationStyle,
+}
+
+impl Decoration {
+    fn apply_geometry(
+        &mut self,
+        compositor: u64,
+        width: u32,
+        style: DecorationStyle,
+        generation: u32,
+        text: &mut Option<TextMeasurer>,
+    ) -> Result<bool, DecorationError> {
+        if width == self.width && style == self.style {
+            self.geometry_generation = generation;
+            return Ok(false);
+        }
+        let buffer = attach_title_bar_buffer(
+            compositor,
+            self.surface,
+            width,
+            self.title.clone(),
+            self.interaction,
+            self.active,
+            style,
+            text,
+        )?;
+        token_request(compositor, OP_DAMAGE, self.surface)?;
+        token_request(compositor, OP_COMMIT, self.surface)?;
+        self.buffer = buffer;
+        self.width = width;
+        self.style = style;
+        self.geometry_generation = generation;
+        Ok(true)
+    }
 }
 
 pub(super) struct DecorationManager {
@@ -468,30 +502,25 @@ impl DecorationManager {
                 if self.work_area.is_some() {
                     return Ok(true);
                 }
-                if let Some((window, width, title, style)) = parse_window_event(event) {
+                if let Some((window, width, title, style, generation)) = parse_window_event(event) {
                     if let Some(decoration) = self
                         .decorations
                         .iter_mut()
                         .find(|decoration| decoration.window == window)
                     {
-                        if decoration.width != width || decoration.style != style {
-                            decoration.buffer = attach_title_bar_buffer(
-                                self.compositor,
-                                decoration.surface,
-                                width,
-                                title.clone(),
-                                decoration.interaction,
-                                decoration.active,
-                                style,
-                                &mut self.title_text,
-                            )?;
-                            token_request(self.compositor, OP_DAMAGE, decoration.surface)?;
-                            token_request(self.compositor, OP_COMMIT, decoration.surface)?;
-                            decoration.width = width;
-                            decoration.style = style;
-                            decoration.title = title;
-                        } else if decoration.title != title {
-                            decoration.title = title;
+                        if generation < decoration.geometry_generation {
+                            return Ok(true);
+                        }
+                        let title_changed = decoration.title != title;
+                        decoration.title = title;
+                        let repainted = decoration.apply_geometry(
+                            self.compositor,
+                            width,
+                            style,
+                            generation,
+                            &mut self.title_text,
+                        )?;
+                        if !repainted && title_changed {
                             redraw_title_bar(self.compositor, decoration, &mut self.title_text)?;
                         }
                     } else {
@@ -501,6 +530,7 @@ impl DecorationManager {
                             width,
                             title,
                             style,
+                            generation,
                             &mut self.title_text,
                         )?);
                     }
@@ -591,7 +621,7 @@ fn ipc_create() -> Result<u64, DecorationError> {
         .ok_or(DecorationError(5))
 }
 
-fn parse_window_event(event: &[u8]) -> Option<(u64, u32, String, DecorationStyle)> {
+fn parse_window_event(event: &[u8]) -> Option<(u64, u32, String, DecorationStyle, u32)> {
     if read_u32(event, 0)? != DECOR_EVENT_WINDOW {
         return None;
     }
@@ -630,7 +660,7 @@ fn parse_window_event(event: &[u8]) -> Option<(u64, u32, String, DecorationStyle
         && height != 0
         && width <= MAX_WINDOW_DIMENSION
         && height <= MAX_WINDOW_DIMENSION)
-        .then_some((window, width, title, style))
+        .then_some((window, width, title, style, read_u32(event, 136).unwrap_or(0)))
 }
 
 fn create_decoration(
@@ -639,6 +669,7 @@ fn create_decoration(
     width: u32,
     title: String,
     style: DecorationStyle,
+    geometry_generation: u32,
     text: &mut Option<TextMeasurer>,
 ) -> Result<Decoration, DecorationError> {
     let endpoint = ipc_create()?;
@@ -677,6 +708,7 @@ fn create_decoration(
         window,
         endpoint,
         width,
+        geometry_generation,
         surface,
         buffer,
         title,
@@ -872,12 +904,29 @@ fn handle_decoration_button(
             WindowControl::Minimize => OP_DECOR_MINIMIZE,
         };
         // A window command must not depend on repainting the previous state.
-        let result = token_request(compositor, opcode, decoration.window);
-        // The updated window metrics will paint a successful maximize or restore.
-        if opcode != OP_DECOR_TOGGLE_MAXIMIZE || result.is_err() {
+        let result = token_reply(compositor, opcode, decoration.window);
+        if let Ok(reply) = &result
+            && opcode == OP_DECOR_TOGGLE_MAXIMIZE
+            && let Some(width) =
+                read_u32(reply, 4).filter(|width| (1..=MAX_WINDOW_DIMENSION).contains(width))
+            && let Some(state) =
+                read_u32(reply, 8).and_then(viewkit::decoration::WindowState::from_raw)
+            && let Some(generation) = read_u32(reply, 12)
+            && generation >= decoration.geometry_generation
+        {
+            let style = DecorationStyle {
+                maximized: state == viewkit::decoration::WindowState::Maximized,
+                ..decoration.style
+            };
+            if let Err(error) =
+                decoration.apply_geometry(compositor, width, style, generation, text)
+            {
+                eprintln!("Binder window geometry redraw failed: {error}");
+            }
+        } else {
             let _ = redraw_title_bar(compositor, decoration, text);
         }
-        return result;
+        return result.map(|_| ());
     }
     if pressed.is_some() {
         redraw_title_bar(compositor, decoration, text)?;
@@ -886,10 +935,14 @@ fn handle_decoration_button(
 }
 
 fn token_request(compositor: u64, opcode: u32, token: u64) -> Result<(), DecorationError> {
+    token_reply(compositor, opcode, token).map(|_| ())
+}
+
+fn token_reply(compositor: u64, opcode: u32, token: u64) -> Result<[u8; 16], DecorationError> {
     let mut request = [0u8; 12];
     put_u32(&mut request, 0, opcode)?;
     put_u64(&mut request, 4, token)?;
-    ipc_call_status(compositor, &request)
+    ipc_call(compositor, &request)
 }
 
 fn ipc_call_status(compositor: u64, request: &[u8]) -> Result<(), DecorationError> {
