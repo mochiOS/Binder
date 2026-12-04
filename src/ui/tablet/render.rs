@@ -851,25 +851,28 @@ impl TabletShell {
             .display_list
             .sample_background(geometry.dock, context.theme.shell.window_background);
         let material = super::super::dock_material::DockMaterial::for_backdrop(background, context.theme);
+        let size = (geometry.dock.size.width - geometry.gap).max(24.0);
+        let first_icon = Rect::new(
+            geometry.dock.origin.x + geometry.gap * 0.5,
+            geometry.dock.origin.y + geometry.gap * 0.5,
+            size, size,
+        );
+        let radius = super::super::dock_material::enclosing_radius(geometry.dock, first_icon);
         Rectangle::new()
             .color(RectangleColor::Custom(material.background))
-            .radius(CornerRadius::Custom(
-                super::super::desktop_metrics::DOCK_RADIUS,
-            ))
+            .radius(CornerRadius::Custom(radius))
             .paint(geometry.dock, context);
         let apps = self.dock_apps();
         let running = self.resources.running.get();
         let scroll = self.state.borrow().dock_scroll;
         context.display_list.push(DrawCommand::PushRoundedClip {
             rect: geometry.dock,
-            radius: super::super::desktop_metrics::DOCK_RADIUS,
+            radius,
         });
         for (index, app) in apps.iter().enumerate() {
-            let size = (geometry.dock.size.width - geometry.gap).max(24.0);
             let icon = Rect::new(
-                geometry.dock.origin.x + geometry.gap * 0.5,
-                geometry.dock.origin.y + geometry.gap * 0.5 + index as f32 * geometry.dock_pitch
-                    - scroll,
+                first_icon.origin.x,
+                first_icon.origin.y + index as f32 * geometry.dock_pitch - scroll,
                 size,
                 size,
             );

@@ -296,19 +296,15 @@ mod tests {
 }
 
 #[cfg(test)]
-mod dock_corner_tests {
+mod window_corner_tests {
     use super::*;
     #[test]
-    fn window_and_dock_share_the_exact_fractional_continuous_corner() {
-        assert_eq!(
-            WINDOW_CORNER_RADIUS,
-            super::super::desktop_metrics::DOCK_RADIUS
-        );
+    fn window_hit_testing_follows_the_rendered_continuous_corner() {
         assert_eq!(WINDOW_CORNER_RADIUS, 16.0);
         let rect = Rect::new(0., 0., 200., 100.);
         let shared = viewkit::continuous_corner::shape(
             rect,
-            [super::super::desktop_metrics::DOCK_RADIUS; 4],
+            [WINDOW_CORNER_RADIUS; 4],
         );
         for y in 0..28 {
             for x in 0..28 {

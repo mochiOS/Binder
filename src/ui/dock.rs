@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::{desktop_metrics as metrics, dock_material::DockMaterial};
+use super::{desktop_metrics as metrics, dock_material::{DockMaterial, enclosing_radius}};
 use crate::dock_preferences::DockPreferences;
 use crate::platform::{AppInfo, DesktopPlatform};
 
@@ -26,8 +26,6 @@ const DOCK_ICON_MAX_SIZE: f32 = DOCK_ICON_SIZE + 16.0;
 const DOCK_MAGNIFICATION_RADIUS: f32 = 96.0;
 const DOCK_ICON_LIFT: f32 = 15.0;
 const DOCK_PRESS_DROP: f32 = 5.0;
-const DOCK_RADIUS: f32 = metrics::DOCK_RADIUS;
-const DOCK_ITEM_RADIUS: f32 = 16.0;
 const DOCK_INTERACTION_TOP_OVERFLOW: f32 = 26.0;
 const DOCK_REDRAW_MARGIN: f32 = 20.0;
 const DOCK_REVEAL_EDGE: f32 = 9.0;
@@ -49,7 +47,6 @@ const DOCK_TOOLTIP_MAX_WIDTH: f32 = 220.0;
 const DOCK_TOOLTIP_RADIUS: f32 = 12.0;
 
 struct DockItemVisual {
-    item: Rect,
     icon: Rect,
     influence: f32,
 }
@@ -583,18 +580,7 @@ where
             icon_size,
         );
 
-        let item = Rect::new(
-            item.origin.x,
-            item.origin.y - lift * 0.35,
-            item.size.width,
-            item.size.height,
-        );
-
-        DockItemVisual {
-            item,
-            icon,
-            influence,
-        }
+        DockItemVisual { icon, influence }
     }
 
     fn activate_or_launch(&self, index: usize) -> Option<ProcessActivation> {
@@ -708,11 +694,6 @@ where
                 cell_size,
             );
 
-            Rectangle::new()
-                .color(RectangleColor::Custom(material.app_library_icon_tile))
-                .radius(super::app_icon::radius(cell))
-                .paint(cell, context);
-
             let inset = cell_size * 0.08;
             let icon = Rect::new(
                 cell.origin.x + inset,
@@ -720,6 +701,10 @@ where
                 cell.size.width - inset * 2.0,
                 cell.size.height - inset * 2.0,
             );
+            Rectangle::new()
+                .color(RectangleColor::Custom(material.app_library_icon_tile))
+                .radius(CornerRadius::Custom(enclosing_radius(cell, icon)))
+                .paint(cell, context);
             if let Some(path) = app.icon.as_deref()
                 && let Some(image) = self.icon_cache.load(path, icon, context.scale_factor())
             {
@@ -858,7 +843,7 @@ where
         let material = DockMaterial::for_backdrop(background, context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(material.background))
-            .radius(CornerRadius::Custom(DOCK_RADIUS))
+            .radius(CornerRadius::Custom(enclosing_radius(dock, self.item_rect(dock, 0))))
             .shadow(ShadowStyle::Custom(material.shadow))
             .border(BorderStyle::custom(
                 material.border,
@@ -878,19 +863,18 @@ where
 
         for (index, app) in apps.iter().enumerate() {
             let visual = self.item_visual(dock, index, pointer, pressed);
+            let icon = snap_rect(visual.icon);
 
             if hovered == Some(index) || pressed == Some(index) {
                 let hover = material.item_hover;
                 let opacity = hover.alpha as f32 * (0.7 + 0.3 * visual.influence);
-                let item = snap_rect(visual.item);
+                let halo = icon.expanded(3.0);
 
                 Rectangle::new()
                     .color(RectangleColor::Custom(hover.with_alpha(opacity as u8)))
-                    .radius(CornerRadius::Custom(DOCK_ITEM_RADIUS))
-                    .paint(item, context);
+                    .radius(CornerRadius::Custom(enclosing_radius(halo, icon)))
+                    .paint(halo, context);
             }
-
-            let icon = snap_rect(visual.icon);
 
             self.paint_app_icon(app, icon, context);
 

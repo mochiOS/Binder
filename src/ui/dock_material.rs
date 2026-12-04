@@ -1,6 +1,17 @@
 //! The Dock adapts the selected theme's surface to the current wallpaper.
 
 use viewkit::theme::{Color, ShadowSet, Theme};
+use viewkit::geometry::Rect;
+
+pub(super) fn enclosing_radius(outer: Rect, icon: Rect) -> f32 {
+    let inset = (icon.origin.x - outer.origin.x)
+        .min(icon.origin.y - outer.origin.y)
+        .min(outer.origin.x + outer.size.width - icon.origin.x - icon.size.width)
+        .min(outer.origin.y + outer.size.height - icon.origin.y - icon.size.height)
+        .max(0.0);
+    (super::app_icon::corner_radius(icon) + inset)
+        .min(outer.size.width.min(outer.size.height) * 0.5)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct DockMaterial {
@@ -22,6 +33,7 @@ impl DockMaterial {
         let foreground = background.readable_foreground();
         let shell = theme.design_system.theme(foreground == Color::WHITE);
         let mut material = Self::for_theme(&shell);
+        material.background = material.background.with_alpha(material.background.alpha.min(204));
         let surface = material.background.over(background);
         // A low-contrast wallpaper needs only an edge adjustment, not a new
         // opaque plate. Bound the outline rather than adding decorative layers.
@@ -64,6 +76,19 @@ impl DockMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_and_highlight_follow_the_inner_icon_inset() {
+        for (outer, icon, padding) in [
+            (Rect::new(0.0, 0.0, 320.0, 89.0), Rect::new(12.5, 12.5, 64.0, 64.0), 12.5),
+            (Rect::new(0.0, 0.0, 68.0, 300.0), Rect::new(6.0, 6.0, 56.0, 56.0), 6.0),
+            (Rect::new(0.0, 0.0, 70.0, 70.0), Rect::new(3.0, 3.0, 64.0, 64.0), 3.0),
+        ] {
+            let inner = super::super::app_icon::corner_radius(icon);
+            assert!((enclosing_radius(outer, icon) - inner - padding).abs() < 0.01);
+        }
+    }
+
     #[test]
     fn dock_keeps_indicators_and_edge_visible_on_light_and_dark_wallpapers() {
         for v in 0..=255 {

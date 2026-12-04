@@ -148,7 +148,11 @@ const RADIUS_RATIO: f32 = 0.30;
 
 /// アイコンの表示サイズに比例する連続角丸の半径を返す。
 pub(super) fn radius(bounds: Rect) -> CornerRadius {
-    CornerRadius::Custom(bounds.size.width.min(bounds.size.height).max(0.0) * RADIUS_RATIO)
+    CornerRadius::Custom(corner_radius(bounds))
+}
+
+pub(super) fn corner_radius(bounds: Rect) -> f32 {
+    bounds.size.width.min(bounds.size.height).max(0.0) * RADIUS_RATIO
 }
 
 /// 同じマスクと補間規則でアプリアイコンを描画する。
