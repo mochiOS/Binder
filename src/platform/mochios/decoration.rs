@@ -865,24 +865,24 @@ fn handle_decoration_button(
     let pressed = decoration.interaction.pressed;
     decoration.interaction.hovered = control;
     decoration.interaction.pressed = None;
+    if let Some(control) = pressed.filter(|pressed| Some(*pressed) == control) {
+        let opcode = match control {
+            WindowControl::Close => OP_DECOR_CLOSE_REQUEST,
+            WindowControl::Maximize => OP_DECOR_TOGGLE_MAXIMIZE,
+            WindowControl::Minimize => OP_DECOR_MINIMIZE,
+        };
+        // A window command must not depend on repainting the previous state.
+        let result = token_request(compositor, opcode, decoration.window);
+        // The updated window metrics will paint a successful maximize or restore.
+        if opcode != OP_DECOR_TOGGLE_MAXIMIZE || result.is_err() {
+            let _ = redraw_title_bar(compositor, decoration, text);
+        }
+        return result;
+    }
     if pressed.is_some() {
         redraw_title_bar(compositor, decoration, text)?;
     }
-    if pressed != control {
-        return Ok(());
-    }
-    match control {
-        Some(WindowControl::Close) => {
-            token_request(compositor, OP_DECOR_CLOSE_REQUEST, decoration.window)
-        }
-        Some(WindowControl::Maximize) => {
-            token_request(compositor, OP_DECOR_TOGGLE_MAXIMIZE, decoration.window)
-        }
-        Some(WindowControl::Minimize) => {
-            token_request(compositor, OP_DECOR_MINIMIZE, decoration.window)
-        }
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 fn token_request(compositor: u64, opcode: u32, token: u64) -> Result<(), DecorationError> {
