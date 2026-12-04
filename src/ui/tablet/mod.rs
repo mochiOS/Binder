@@ -145,7 +145,7 @@ impl NavigationBar {
     fn show(&mut self, visible: bool, now: Instant) {
         self.hide_at = None;
         let target = if visible { 1.0 } else { 0.0 };
-        if !Theme::current().motion.omochi.enabled {
+        if Theme::current().motion.standard.duration.is_zero() {
             self.reveal.set(target);
         } else if self.reveal.target != target {
             self.reveal.animate(target, now);
