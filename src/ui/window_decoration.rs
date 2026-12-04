@@ -154,7 +154,7 @@ impl View for WindowDecoration {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         let material = context.theme.design_system == DesignSystem::Material3Expressive;
         let shell = context.theme.shell;
-        let surface = self.background.unwrap_or(if material && self.active {
+        let surface = self.background.unwrap_or(if material && !self.active {
             shell.window_background
         } else {
             shell.title_bar_background
@@ -430,32 +430,45 @@ mod tests {
     }
 
     #[test]
-    fn material_title_and_controls_share_a_surface_without_a_full_width_divider() {
+    fn material_caption_uses_a_tonal_surface_for_the_active_window() {
         let bounds = Rect::new(0.0, 0.0, 400.0, TITLE_BAR_HEIGHT);
         for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
-            let mut list = DisplayList::new();
-            let mut text = TextMeasurer::new();
-            WindowDecoration::new("Settings", WindowInteraction::default()).paint(
-                bounds,
-                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
-            );
-            assert!(list.commands().iter().any(|cmd| matches!(cmd,
-                DrawCommand::FillRect { rect, color }
-                    if *rect == bounds && *color == theme.shell.window_background)));
-            assert!(!list.commands().iter().any(|cmd| matches!(cmd,
-                DrawCommand::FillRect { rect, .. } if rect.size.width == 400.0 && rect.size.height == 1.0)));
-            assert!(!list.commands().iter().any(|cmd| matches!(cmd,
-                DrawCommand::FillRoundedRect { color, .. } if *color != Color::TRANSPARENT)));
-            assert!(list.commands().iter().any(|cmd| matches!(cmd,
-                DrawCommand::DrawText { command } if command.weight == theme.typography.title_small.weight.0)));
-            assert!(theme.shell.control.contrast_ratio(theme.shell.window_background) >= 4.5);
-            assert!(
-                theme
-                    .shell
-                    .inactive_control
-                    .contrast_ratio(theme.shell.title_bar_background)
-                    >= 4.5
-            );
+            let shell = theme.shell;
+            assert_ne!(shell.title_bar_background, shell.window_background);
+            for (active, surface, title, control) in [
+                (
+                    true,
+                    shell.title_bar_background,
+                    shell.primary_text,
+                    shell.control,
+                ),
+                (
+                    false,
+                    shell.window_background,
+                    shell.inactive_title,
+                    shell.inactive_control,
+                ),
+            ] {
+                let mut list = DisplayList::new();
+                let mut text = TextMeasurer::new();
+                WindowDecoration::new("Settings", WindowInteraction::default())
+                    .active(active)
+                    .paint(
+                        bounds,
+                        &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+                    );
+                assert!(list.commands().iter().any(|cmd| matches!(cmd,
+                    DrawCommand::FillRect { rect, color } if *rect == bounds && *color == surface)));
+                assert!(!list.commands().iter().any(|cmd| matches!(cmd,
+                    DrawCommand::FillRect { rect, .. } if rect.size.width == 400.0 && rect.size.height == 1.0)));
+                assert!(!list.commands().iter().any(|cmd| matches!(cmd,
+                    DrawCommand::FillRoundedRect { color, .. } if *color != Color::TRANSPARENT)));
+                assert!(list.commands().iter().any(|cmd| matches!(cmd,
+                    DrawCommand::DrawText { command }
+                        if command.weight == theme.typography.title_small.weight.0 && command.color == title)));
+                assert!(title.contrast_ratio(surface) >= 4.5);
+                assert!(control.contrast_ratio(surface) >= 4.5);
+            }
         }
     }
 
@@ -498,7 +511,7 @@ mod tests {
                     (CornerRadius::Full, theme.shell.control.with_alpha(20), theme.shell.control)
                 };
                 assert_eq!(faces, [(face, radius.resolve(&theme.radius, face.size.width, face.size.height), color)]);
-                assert!(foreground.contrast_ratio(color.over(theme.shell.window_background)) >= 4.5);
+                assert!(foreground.contrast_ratio(color.over(theme.shell.title_bar_background)) >= 4.5);
             }
         }
     }
