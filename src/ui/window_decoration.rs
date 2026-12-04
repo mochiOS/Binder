@@ -109,7 +109,12 @@ impl WindowDecoration {
             Color::TRANSPARENT
         };
         let face = if material {
-            bounds.expanded(-2.0)
+            Rect::new(
+                bounds.origin.x + 2.0,
+                bounds.origin.y + 2.0,
+                bounds.size.width - 4.0,
+                bounds.size.height - 4.0,
+            )
         } else {
             bounds
         };
@@ -474,7 +479,19 @@ mod tests {
                     _ => None,
                 }).collect();
                 let danger = theme.button.danger.pressed;
-                let face = close_bounds(bounds).expanded(-2.0);
+                let target = close_bounds(bounds);
+                let face = Rect::new(
+                    target.origin.x + 2.0,
+                    target.origin.y + 2.0,
+                    target.size.width - 4.0,
+                    target.size.height - 4.0,
+                );
+                let target_margin = Point::new(target.origin.x + 0.5, target.origin.y + 0.5);
+                assert!(!face.contains(target_margin));
+                assert_eq!(
+                    control_at_titlebar(bounds, target_margin),
+                    Some(WindowControl::Close),
+                );
                 let (radius, color, foreground) = if pressed {
                     (CornerRadius::Small, danger.background, danger.foreground)
                 } else {
