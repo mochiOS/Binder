@@ -12,6 +12,8 @@ use crate::apps;
 
 #[cfg(target_os = "mochios")]
 mod background;
+#[cfg(any(target_os = "mochios", test))]
+mod background_request;
 #[cfg(target_os = "mochios")]
 mod catalog;
 #[cfg(target_os = "mochios")]

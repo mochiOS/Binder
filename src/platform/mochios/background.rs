@@ -4,8 +4,7 @@ use std::{
     io,
     rc::Rc,
     sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
         mpsc::{self, SyncSender, TrySendError},
     },
 };
@@ -15,9 +14,12 @@ use viewkit::{
     platform::mochios::{DesktopBackground, DesktopBackgroundFrame, MochiOsBackendError},
 };
 
+use super::background_request::WallpaperRequest;
+use crate::ui::wallpaper::{Wallpaper, configured_wallpaper_path};
+
 pub(super) struct Background {
     requests: SyncSender<()>,
-    generation: Arc<AtomicU64>,
+    current_request: Arc<Mutex<WallpaperRequest>>,
     _subscription: UiSubscription,
     _surface: Rc<RefCell<Option<DesktopBackground>>>,
 }
@@ -28,13 +30,13 @@ impl Background {
         let (request, requests) = mpsc::sync_channel(1);
         let (result, results) =
             mpsc::sync_channel::<(u64, Option<Result<DesktopBackgroundFrame, MochiOsBackendError>>)>(1);
-        let generation = Arc::new(AtomicU64::new(0));
+        let current_request = Arc::new(Mutex::new(WallpaperRequest::default()));
         let surface = Rc::new(RefCell::new(None));
-        let current = Arc::clone(&generation);
+        let current = Arc::clone(&current_request);
         let display = Rc::clone(&surface);
         let subscription = UiSubscription::new(move || {
             while let Ok((version, frame)) = results.try_recv() {
-                if current.load(Ordering::Acquire) != version {
+                if current.lock().expect("wallpaper request lock").generation() != version {
                     continue;
                 }
                 let Some(frame) = frame else {
@@ -59,21 +61,40 @@ impl Background {
         })
         .map_err(io::Error::other)?;
         let notify = subscription.notifier();
-        let current = Arc::clone(&generation);
+        let current = Arc::clone(&current_request);
         std::thread::Builder::new()
             .name("binder-wallpaper".into())
             .spawn(move || {
+                let mut prepared = None;
                 while requests.recv().is_ok() {
                     // One active load and one queued reload, even during rapid
                     // appearance changes. Never publish an obsolete result.
                     let _ = requests.try_recv();
-                    let version = current.load(Ordering::Acquire);
+                    let request = current.lock().expect("wallpaper request lock").clone();
+                    let version = request.generation();
+                    let path = request.path();
                     let prepare_start = std::time::Instant::now();
-                    let frame = crate::ui::wallpaper::Wallpaper::load_default_image()
-                        .map(|image| {
-                            let size = DesktopBackground::display_size()?;
-                            DesktopBackground::prepare(image, size)
-                        });
+                    let frame = match DesktopBackground::display_size() {
+                        Ok(size) => {
+                            // A custom file may be overwritten without changing its configured path.
+                            // On filesystems with no modification time, keep reloading the custom file.
+                            let fingerprint = match path {
+                                None => Some(None),
+                                Some(path) => std::fs::metadata(path).ok().and_then(|metadata| {
+                                    Some(Some((metadata.len(), metadata.modified().ok()?)))
+                                }),
+                            };
+                            let key = fingerprint.map(|fingerprint| (version, size, fingerprint));
+                            if key.is_some() && key == prepared {
+                                continue;
+                            }
+                            let frame = Wallpaper::load_selected_image(path)
+                                .map(|image| DesktopBackground::prepare(image, size));
+                            prepared = if frame.as_ref().is_some_and(Result::is_ok) { key } else { None };
+                            frame
+                        }
+                        Err(error) => Some(Err(error)),
+                    };
                     let _ = mochi_user_platform::logger::write_status_fmt(format_args!(
                         "Binder.app: wallpaper prepared elapsed_ms={} boot_ms={:?}\n",
                         prepare_start.elapsed().as_millis(),
@@ -86,7 +107,7 @@ impl Background {
             })?;
         let background = Self {
             requests: request,
-            generation,
+            current_request,
             _subscription: subscription,
             _surface: surface,
         };
@@ -95,12 +116,11 @@ impl Background {
     }
 
     pub(super) fn reload(&self) -> io::Result<()> {
-        let next = self
-            .generation
-            .load(Ordering::Relaxed)
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("wallpaper generation exhausted"))?;
-        self.generation.store(next, Ordering::Release);
+        let path = configured_wallpaper_path();
+        self.current_request
+            .lock()
+            .expect("wallpaper request lock")
+            .select(path)?;
         match self.requests.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => Ok(()),
             Err(TrySendError::Disconnected(())) => {

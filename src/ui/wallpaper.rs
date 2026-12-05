@@ -14,8 +14,12 @@ pub(crate) struct Wallpaper {
 }
 
 impl Wallpaper {
-    pub(crate) fn load_default_image() -> Option<ImageData> {
-        if let Some(path) = configured_wallpaper_path()
+    fn load_default_image() -> Option<ImageData> {
+        Self::load_selected_image(configured_wallpaper_path().as_deref())
+    }
+
+    pub(crate) fn load_selected_image(configured: Option<&str>) -> Option<ImageData> {
+        if let Some(path) = configured
             && let Ok(image) = ImageData::from_path(path)
         {
             return Some(image);
@@ -41,7 +45,7 @@ impl Wallpaper {
     }
 }
 
-fn configured_wallpaper_path() -> Option<String> {
+pub(crate) fn configured_wallpaper_path() -> Option<String> {
     let path = std::path::PathBuf::from(SETTINGS_PATH);
     #[cfg(target_os = "linux")]
     let path = std::env::var_os("MOCHIOS_PREVIEW_CONFIG_ROOT")
