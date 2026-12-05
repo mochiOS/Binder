@@ -40,11 +40,7 @@ const DOCK_MENU_HEIGHT: f32 = 80.0;
 const DOCK_MENU_GAP: f32 = 10.0;
 const DOCK_MENU_REDRAW_MARGIN: f32 = 16.0;
 
-const DOCK_TOOLTIP_HEIGHT: f32 = 30.0;
 const DOCK_TOOLTIP_MARGIN: f32 = 10.0;
-const DOCK_TOOLTIP_HORIZONTAL_PADDING: f32 = 12.0;
-const DOCK_TOOLTIP_MAX_WIDTH: f32 = 220.0;
-const DOCK_TOOLTIP_RADIUS: f32 = 12.0;
 
 struct DockItemVisual {
     icon: Rect,
@@ -384,36 +380,33 @@ where
         let Some(dock) = self.dock_rect(bounds) else {
             return;
         };
-        let tooltip_shadow = context
-            .theme()
-            .surface
-            .shadow_outset(&context.theme().shadows);
-        let top = DOCK_ICON_LIFT
-            + DOCK_TOOLTIP_MARGIN
-            + DOCK_TOOLTIP_HEIGHT
-            + DOCK_REDRAW_MARGIN.max(tooltip_shadow);
-        let side_margin =
-            DOCK_TOOLTIP_HORIZONTAL_PADDING + DOCK_TOOLTIP_MAX_WIDTH / 2.0 + tooltip_shadow;
-        let vertical = Rect::new(
-            dock.origin.x - side_margin,
-            dock.origin.y - top,
-            dock.size.width + side_margin * 2.0,
-            dock.size.height + top + DOCK_REDRAW_MARGIN,
-        );
+        let tooltip_shadow = context.theme().tooltip.shadow.resolve(&context.theme().shadows)
+            .into_iter().flat_map(|shadow| shadow.layers).flatten()
+            .map(|shadow| shadow.blur_radius + shadow.spread + shadow.offset_x.abs().max(shadow.offset_y.abs()))
+            .fold(0.0, f32::max);
+        let lift = DOCK_ICON_LIFT + (DOCK_ICON_MAX_SIZE - DOCK_ICON_SIZE) * 0.5;
         let horizontal_radius =
             DOCK_MAGNIFICATION_RADIUS + DOCK_ICON_MAX_SIZE / 2.0 + DOCK_REDRAW_MARGIN;
+        let apps = self.dock_apps();
         let mut dirty = None;
         for index in [first, second].into_iter().flatten() {
             let item = self.item_rect(dock, index);
             let center_x = item.origin.x + item.size.width / 2.0;
-            let affected = Rect::new(
+            let top = lift + DOCK_REDRAW_MARGIN;
+            let mut affected = Rect::new(
                 center_x - horizontal_radius,
-                vertical.origin.y,
+                dock.origin.y - top,
                 horizontal_radius * 2.0,
-                vertical.size.height,
-            )
-            .intersection(vertical)
-            .unwrap_or(vertical);
+                dock.size.height + top + DOCK_REDRAW_MARGIN,
+            );
+            if let Some(app) = apps.get(index) {
+                let tooltip = Tooltip::new(app.name.as_str());
+                let mut measure = context.measure_context();
+                let rest = Self::tooltip_bounds(&tooltip, item, bounds, &mut measure);
+                let lifted = Rect::new(item.origin.x, item.origin.y - lift, item.size.width, item.size.height);
+                let hover = Self::tooltip_bounds(&tooltip, lifted, bounds, &mut measure);
+                affected = affected.union(rest.union(hover).expanded(tooltip_shadow + 1.0));
+            }
             dirty = Some(dirty.map_or(affected, |current: Rect| current.union(affected)));
         }
         if let Some(dirty) = dirty {
@@ -713,45 +706,33 @@ where
         }
     }
 
-    fn paint_tooltip(app: &AppInfo, icon: Rect, context: &mut PaintContext<'_>) {
-        let label = Text::styled(app.name.clone(), TextRole::Label)
-            .alignment(TextAlignment::Center)
-            .center_visible_ink(true)
-            .color(context.theme.shell.primary_text);
-        let measured = label.measure(
-            Constraints::loose(Size::new(f32::INFINITY, DOCK_TOOLTIP_HEIGHT)),
+    fn tooltip_bounds(tooltip: &Tooltip, icon: Rect, viewport: Rect, context: &mut MeasureContext<'_>) -> Rect {
+        let bottom = (icon.origin.y - DOCK_TOOLTIP_MARGIN)
+            .clamp(viewport.origin.y, viewport.origin.y + viewport.size.height);
+        let size = tooltip.measure(
+            Constraints::loose(Size::new(viewport.size.width, bottom - viewport.origin.y)),
+            context,
+        );
+        let left = (icon.origin.x + (icon.size.width - size.width) * 0.5).clamp(
+            viewport.origin.x,
+            viewport.origin.x + (viewport.size.width - size.width).max(0.0),
+        );
+        Rect::new(left, bottom - size.height, size.width, size.height)
+    }
+
+    fn paint_tooltip(app: &AppInfo, icon: Rect, bounds: Rect, context: &mut PaintContext<'_>) {
+        let tooltip = Tooltip::new(app.name.as_str());
+        let tooltip_bounds = Self::tooltip_bounds(
+            &tooltip,
+            icon,
+            bounds,
             &mut MeasureContext {
                 theme: context.theme,
                 typography: context.typography,
                 text_measurer: context.text_measurer,
             },
         );
-        let width = (measured.width + DOCK_TOOLTIP_HORIZONTAL_PADDING * 2.0)
-            .clamp(48.0, DOCK_TOOLTIP_MAX_WIDTH);
-
-        let center_x = icon.origin.x + icon.size.width / 2.0;
-
-        let tooltip = Rect::new(
-            center_x - width / 2.0,
-            icon.origin.y - DOCK_TOOLTIP_MARGIN - DOCK_TOOLTIP_HEIGHT,
-            width,
-            DOCK_TOOLTIP_HEIGHT,
-        );
-
-        Surface::floating()
-            .radius(CornerRadius::Custom(DOCK_TOOLTIP_RADIUS))
-            .paint(tooltip, context);
-
-        let label_style = context.theme.typography.style(TextRole::Label);
-        label.paint(
-            Rect::new(
-                tooltip.origin.x + DOCK_TOOLTIP_HORIZONTAL_PADDING,
-                tooltip.origin.y + (tooltip.size.height - label_style.line_height) / 2.0,
-                tooltip.size.width - DOCK_TOOLTIP_HORIZONTAL_PADDING * 2.0,
-                label_style.line_height,
-            ),
-            context,
-        );
+        tooltip.paint(tooltip_bounds, context);
     }
 
     fn is_running(&self, app: &AppInfo) -> bool {
@@ -909,7 +890,7 @@ where
         if self.menu_index.get().is_none()
             && let Some((app, icon)) = tooltip
         {
-            Self::paint_tooltip(app, icon, context);
+            Self::paint_tooltip(app, icon, bounds, context);
         }
 
         if let Some(menu_bounds) = self.menu_bounds(bounds) {
@@ -1410,5 +1391,40 @@ mod visibility_tests {
         assert!(!DockLayer::<Rectangle>::windows_overlap_dock(
             &windows, dock
         ));
+    }
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+    use viewkit::{draw_command::{DisplayList, DrawCommand}, typography::TextMeasurer};
+
+    #[test]
+    fn dock_tooltip_stays_within_the_viewport_and_uses_shared_material_colors() {
+        let viewport = Rect::new(10.0, 20.0, 360.0, 250.0);
+        let label = "ユーザーのアプリケーションと作業スペースの管理";
+        let tooltip = Tooltip::new(label);
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let mut text = TextMeasurer::new();
+            for x in [viewport.origin.x, viewport.origin.x + viewport.size.width - DOCK_ICON_SIZE] {
+                let icon = Rect::new(x, 180.0, DOCK_ICON_SIZE, DOCK_ICON_SIZE);
+                let bounds = DockLayer::<EmptyView>::tooltip_bounds(
+                    &tooltip,
+                    icon,
+                    viewport,
+                    &mut MeasureContext { theme: &theme, typography: &theme.typography, text_measurer: &mut text },
+                );
+                assert_eq!(bounds.intersection(viewport), Some(bounds));
+                assert_eq!(bounds.origin.y + bounds.size.height, icon.origin.y - DOCK_TOOLTIP_MARGIN);
+                let mut list = DisplayList::new();
+                tooltip.paint(
+                    bounds,
+                    &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+                );
+                assert!(list.commands().iter().any(|paint| matches!(paint,
+                    DrawCommand::DrawText { command }
+                        if command.text == label && command.color == theme.tooltip.foreground)));
+            }
+        }
     }
 }
