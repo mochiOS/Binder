@@ -17,6 +17,7 @@ use viewkit::{
 pub(crate) struct PopupMenuInteraction {
     transition: RefCell<VisibilityTransition>,
     presented: Cell<Option<PaintTransform>>,
+    pub(super) items: super::menu::ItemInteractions,
 }
 
 fn presentation(bounds: Rect, amount: f32, closed_scale: f32) -> PaintTransform {
@@ -177,7 +178,11 @@ impl<C: View> PopupMenu<C> {
         if !self.open.get() {
             let result = self.content.handle_event(bounds, event, context);
             if self.open.get() {
+                self.interaction.items.reset();
                 let menu_bounds = self.menu_bounds(bounds, &mut context.measure_context());
+                self.menu.handle_event(menu_bounds, &ViewEvent::FocusVisibilityChanged {
+                    visible: context.focus_visible(),
+                }, context);
                 context.request_redraw_in(self.redraw_frame(bounds, menu_bounds, context.theme()));
             }
             return result;
@@ -207,7 +212,8 @@ impl<C: View> PopupMenu<C> {
             }
 
             ViewEvent::PointerFocusRequested { .. } => EventResult::Consumed,
-            ViewEvent::KeyboardFocusRequested { .. } | ViewEvent::KeyPressed { .. } => self
+            ViewEvent::FocusVisibilityChanged { .. }
+            | ViewEvent::KeyboardFocusRequested { .. } | ViewEvent::KeyPressed { .. } => self
                 .menu
                 .handle_event(menu_bounds, &menu_event, context)
                 .merge(EventResult::Consumed),
@@ -457,6 +463,95 @@ mod tests {
         );
         assert!(result.is_consumed());
         assert!(!open.get());
+    }
+
+    #[test]
+    fn keyboard_focus_survives_menu_rebuild_and_paints_an_outline() {
+        use viewkit::accessibility::AccessibilityRole;
+        use viewkit::draw_command::DrawCommand;
+        use viewkit::event::EventDispatcher;
+        use viewkit::platform::{KeyModifiers, PlatformEvent};
+
+        for mut theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            theme.menu.compact_font_size = 24.0;
+            theme.menu.compact_row_height = 44.0;
+            let shared = Rc::new(PopupMenuInteraction::default());
+            let open = State::new(true);
+            let now = Instant::now();
+            shared.transition.borrow_mut().sample(
+                true,
+                theme.motion.menu,
+                now - theme.motion.menu.duration * 2,
+            );
+            let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+            let states: [ButtonInteractionState; 3] = Default::default();
+            let build = || PopupMenu::new(
+                Rectangle::new(),
+                Menu::new().compact()
+                    .item(MenuItem::with_interaction("システム終了", states[0].clone()))
+                    .item(MenuItem::with_interaction("スリープ", states[1].clone()))
+                    .item(MenuItem::new("Disabled").enabled(false))
+                    .item(MenuItem::with_interaction("再起動", states[2].clone())),
+                open.clone(),
+                State::new(false),
+                Rc::clone(&shared),
+            );
+            let mut text = TextMeasurer::new();
+            let mut dispatcher = EventDispatcher::new();
+            let dispatch = |dispatcher: &mut EventDispatcher,
+                            popup: &PopupMenu<Rectangle>,
+                            text: &mut TextMeasurer,
+                            event: PlatformEvent| {
+                dispatcher.dispatch(
+                    popup, bounds, &event,
+                    &mut EventContext::new(&theme, &theme.typography, text),
+                );
+            };
+            let paint = |popup: &PopupMenu<Rectangle>, text: &mut TextMeasurer| {
+                let mut list = DisplayList::new();
+                let mut nodes = Vec::new();
+                popup.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, text)
+                    .with_accessibility_nodes(&mut nodes));
+                let outline = list.commands().iter().any(|command| matches!(command,
+                    DrawCommand::StrokeRoundedRect { color, .. }
+                    | DrawCommand::StrokeInsideRoundedRect { color, .. }
+                    | DrawCommand::StrokeInsideRoundedCornersRect { color, .. }
+                        if *color == theme.button.focus_ring));
+                (nodes, outline)
+            };
+            let key = |key| PlatformEvent::KeyPressed { key, modifiers: KeyModifiers::default() };
+            let mut popup = build();
+            dispatch(&mut dispatcher, &popup, &mut text, PlatformEvent::Focused(true));
+            let (initial, outline) = paint(&popup, &mut text);
+            assert!(!outline);
+            dispatcher.set_accessibility_nodes(&initial);
+
+            for (arrow, expected) in [
+                (Key::ArrowDown, "スリープ"),
+                (Key::ArrowDown, "再起動"),
+                (Key::ArrowUp, "スリープ"),
+            ] {
+                dispatch(&mut dispatcher, &popup, &mut text, key(arrow));
+                popup = build();
+                let (layout, _) = paint(&popup, &mut text);
+                dispatcher.set_accessibility_nodes(&layout);
+                dispatch(&mut dispatcher, &popup, &mut text, PlatformEvent::KeyReleased {
+                    key: arrow,
+                    modifiers: KeyModifiers::default(),
+                });
+                let (painted, outline) = paint(&popup, &mut text);
+                let focused: Vec<_> = painted.iter()
+                    .filter(|node| node.role == AccessibilityRole::MenuItem && node.focused)
+                    .filter_map(|node| node.label.as_deref())
+                    .collect();
+                assert_eq!(focused, [expected], "menu focus moved to the wrong item after rebuilding");
+                assert!(outline, "keyboard focus outline was not painted");
+            }
+            dispatch(&mut dispatcher, &popup, &mut text, key(Key::Escape));
+            assert!(!open.get());
+            let (closed, _) = paint(&popup, &mut text);
+            assert!(!closed.iter().any(|node| node.role == AccessibilityRole::MenuItem));
+        }
     }
 
     #[test]

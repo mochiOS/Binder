@@ -207,6 +207,7 @@ pub(crate) fn view(
         windows.clone(),
         session_user,
         language,
+        &menu_interaction.items,
     );
     let root =
         super::popup_menu::PopupMenu::new(

@@ -9,13 +9,32 @@ use viewkit::prelude::*;
 
 use crate::window::DesktopWindows;
 
-pub(crate) fn view(
+#[derive(Default)]
+pub(super) struct ItemInteractions {
+    shut_down: ButtonInteractionState,
+    sleep: ButtonInteractionState,
+    restart: ButtonInteractionState,
+    settings: ButtonInteractionState,
+    about: ButtonInteractionState,
+    log_out: ButtonInteractionState,
+}
+
+impl ItemInteractions {
+    pub(super) fn reset(&self) {
+        for item in [&self.shut_down, &self.sleep, &self.restart, &self.settings, &self.about, &self.log_out] {
+            item.reset();
+        }
+    }
+}
+
+pub(super) fn view(
     platform: Rc<RefCell<dyn DesktopPlatform>>,
 
     menu_open: State<bool>,
     windows: State<DesktopWindows>,
     session_user: String,
     language: Language,
+    items: &ItemInteractions,
 ) -> Menu {
     let about_platform = Rc::clone(&platform);
 
@@ -27,34 +46,22 @@ pub(crate) fn view(
 
     let settings_menu_open = menu_open.clone();
 
+    let action = |action, item: &ButtonInteractionState| {
+        system_action_item(language, action, Rc::clone(&platform), menu_open.clone(), item.clone())
+    };
     Menu::new()
         .compact()
-        .item(system_action_item(
-            language,
-            SystemAction::ShutDown,
-            Rc::clone(&platform),
-            menu_open.clone(),
-        ))
-        .item(system_action_item(
-            language,
-            SystemAction::Sleep,
-            Rc::clone(&platform),
-            menu_open.clone(),
-        ))
-        .item(system_action_item(
-            language,
-            SystemAction::Restart,
-            Rc::clone(&platform),
-            menu_open.clone(),
-        ))
+        .item(action(SystemAction::ShutDown, &items.shut_down))
+        .item(action(SystemAction::Sleep, &items.sleep))
+        .item(action(SystemAction::Restart, &items.restart))
         .group()
-        .item(MenuItem::new(language.text("Settings", "設定")).on_select(move || {
+        .item(MenuItem::with_interaction(language.text("Settings", "設定"), items.settings.clone()).on_select(move || {
             settings_menu_open.set(false);
             if let Err(error) = settings_platform.borrow().open_system_settings() {
                 eprintln!("failed to open system settings: {error:?}");
             }
         }))
-        .item(MenuItem::new(language.text("About", "このシステムについて")).on_select(move || {
+        .item(MenuItem::with_interaction(language.text("About", "このシステムについて"), items.about.clone()).on_select(move || {
             about_menu_open.set(false);
 
             let existing = {
@@ -81,12 +88,7 @@ pub(crate) fn view(
         }))
         .group()
         .item(MenuItem::new(session_user).enabled(false))
-        .item(system_action_item(
-            language,
-            SystemAction::LogOut,
-            platform,
-            menu_open,
-        ))
+        .item(action(SystemAction::LogOut, &items.log_out))
 }
 
 pub(super) fn system_action_label(action: SystemAction, language: Language) -> &'static str {
@@ -106,8 +108,9 @@ fn system_action_item(
     platform: Rc<RefCell<dyn DesktopPlatform>>,
 
     menu_open: State<bool>,
+    interaction: ButtonInteractionState,
 ) -> MenuItem {
-    MenuItem::new(system_action_label(action, language)).on_select(move || {
+    MenuItem::with_interaction(system_action_label(action, language), interaction).on_select(move || {
         menu_open.set(false);
 
         if let Err(error) = platform.borrow().perform_system_action(action) {
