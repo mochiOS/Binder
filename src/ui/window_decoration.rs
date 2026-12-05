@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use crate::window::{WindowControl, WindowInteraction};
 use viewkit::{
     prelude::*,
@@ -16,7 +18,6 @@ pub(crate) struct WindowDecoration {
     title: String,
     interaction: WindowInteraction,
     active: bool,
-    maximized: bool,
     controls_only: bool,
     background: Option<Color>,
     separator: bool,
@@ -28,7 +29,6 @@ impl WindowDecoration {
             title: title.into(),
             interaction,
             active: true,
-            maximized: false,
             controls_only: false,
             background: None,
             separator: true,
@@ -37,11 +37,6 @@ impl WindowDecoration {
 
     pub(crate) fn active(mut self, active: bool) -> Self {
         self.active = active;
-        self
-    }
-
-    pub(crate) fn maximized(mut self, maximized: bool) -> Self {
-        self.maximized = maximized;
         self
     }
 
@@ -71,22 +66,26 @@ impl WindowDecoration {
         hovered: bool,
         pressed: bool,
         active: bool,
-        symbol: SymbolName,
+        control: WindowControl,
         surface: Color,
         context: &mut PaintContext<'_>,
     ) {
         let material = context.theme.design_system == DesignSystem::Material3Expressive;
+        let prominent = context.theme.prominent_window_controls;
         let shell = context.theme.shell;
         let mut foreground = if active || hovered {
             shell.control
         } else {
             shell.inactive_control
         };
+        if prominent {
+            foreground = surface.readable_foreground();
+        }
         let background = if material {
             if foreground.contrast_ratio(surface) < 4.5 {
                 foreground = surface.readable_foreground();
             }
-            if pressed && symbol == SymbolName::X {
+            if pressed && control == WindowControl::Close {
                 let danger = context.theme.button.danger.pressed;
                 foreground = danger.foreground;
                 danger.background
@@ -97,7 +96,7 @@ impl WindowDecoration {
             } else {
                 Color::TRANSPARENT
             }
-        } else if symbol == SymbolName::X && hovered {
+        } else if control == WindowControl::Close && hovered {
             let color = if pressed { shell.close_pressed } else { shell.close_hover };
             foreground = color.readable_foreground();
             color
@@ -107,6 +106,27 @@ impl WindowDecoration {
             shell.control_hover
         } else {
             Color::TRANSPARENT
+        };
+        let background = if prominent && !(pressed && control == WindowControl::Close) {
+            foreground.with_alpha(if pressed { 80 } else if hovered { 60 } else { 32 })
+        } else {
+            background
+        };
+        let border = if prominent {
+            let ink = surface.readable_foreground();
+            let toned = ink.with_alpha(150).over(surface);
+            let stroke = if toned.contrast_ratio(surface) >= 3.0 {
+                toned
+            } else {
+                ink
+            };
+            let button_surface = background.over(surface);
+            if foreground.contrast_ratio(button_surface) < 4.5 {
+                foreground = button_surface.readable_foreground();
+            }
+            BorderStyle::custom(stroke, 1.0)
+        } else {
+            BorderStyle::None
         };
         let face = if material {
             Rect::new(
@@ -120,6 +140,7 @@ impl WindowDecoration {
         };
         Rectangle::new()
             .color(RectangleColor::Custom(background))
+            .border(border)
             .radius(if material && pressed {
                 CornerRadius::Small
             } else {
@@ -127,8 +148,8 @@ impl WindowDecoration {
             })
             .paint(face, context);
 
-        let icon_size = if material {
-            14.0
+        let icon_size = if prominent {
+            24.0
         } else {
             metrics::CONTROL_ICON_SIZE as f32
         };
@@ -139,9 +160,8 @@ impl WindowDecoration {
             icon_size,
         );
 
-        Icon::new(symbol)
-            .size(icon_size)
-            .color(foreground)
+        Svg::new(control_svg(control).clone())
+            .tint(foreground)
             .paint(icon_bounds, context);
     }
 }
@@ -233,7 +253,7 @@ impl View for WindowDecoration {
             minimize_hovered,
             minimize_hovered && self.interaction.pressed == Some(WindowControl::Minimize),
             self.active,
-            SymbolName::Minus,
+            WindowControl::Minimize,
             surface,
             context,
         );
@@ -243,11 +263,7 @@ impl View for WindowDecoration {
             maximize_hovered,
             maximize_hovered && self.interaction.pressed == Some(WindowControl::Maximize),
             self.active,
-            if self.maximized {
-                SymbolName::WindowRestore
-            } else {
-                SymbolName::WindowMaximize
-            },
+            WindowControl::Maximize,
             surface,
             context,
         );
@@ -257,11 +273,33 @@ impl View for WindowDecoration {
             close_hovered,
             close_hovered && self.interaction.pressed == Some(WindowControl::Close),
             self.active,
-            SymbolName::X,
+            WindowControl::Close,
             surface,
             context,
         );
     }
+}
+
+fn control_svg(control: WindowControl) -> &'static SvgData {
+    static MINIMIZE: OnceLock<SvgData> = OnceLock::new();
+    static MAXIMIZE: OnceLock<SvgData> = OnceLock::new();
+    static CLOSE: OnceLock<SvgData> = OnceLock::new();
+
+    let (cached, source) = match control {
+        WindowControl::Minimize => (
+            &MINIMIZE,
+            include_bytes!("../../resources/minimize.svg").as_slice(),
+        ),
+        WindowControl::Maximize => (
+            &MAXIMIZE,
+            include_bytes!("../../resources/maximize.svg").as_slice(),
+        ),
+        WindowControl::Close => (
+            &CLOSE,
+            include_bytes!("../../resources/close.svg").as_slice(),
+        ),
+    };
+    cached.get_or_init(|| SvgData::decode(source).expect("invalid window control icon"))
 }
 
 // Centre when the title fits symmetrically; narrow utility windows retain a
@@ -347,6 +385,88 @@ mod tests {
         draw_command::{DisplayList, DrawCommand},
         typography::TextMeasurer,
     };
+
+    #[test]
+    fn material_caption_uses_omochi_icons_at_the_original_size() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, TITLE_BAR_HEIGHT);
+        let controls = [
+            (WindowControl::Minimize, minimize_bounds(bounds)),
+            (WindowControl::Maximize, maximize_bounds(bounds)),
+            (WindowControl::Close, close_bounds(bounds)),
+        ];
+        let size = metrics::CONTROL_ICON_SIZE as f32;
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let mut list = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            WindowDecoration::new("Settings", WindowInteraction::default()).paint(
+                bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+            );
+            let icons: Vec<_> = list
+                .commands()
+                .iter()
+                .filter_map(|command| match command {
+                    DrawCommand::DrawSvg { command } => Some(command),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(icons.len(), controls.len());
+            for (icon, (control, target)) in icons.into_iter().zip(controls) {
+                assert_eq!(&icon.svg, control_svg(control));
+                assert_eq!(
+                    icon.bounds,
+                    Rect::new(
+                        target.origin.x + (target.size.width - size) / 2.0,
+                        target.origin.y + (target.size.height - size) / 2.0,
+                        size,
+                        size,
+                    )
+                );
+                assert_eq!(icon.tint, Some(theme.shell.control));
+            }
+        }
+    }
+
+    #[test]
+    fn prominent_buttons_keep_distinct_omochi_glyphs_and_high_contrast() {
+        let bounds = Rect::new(0.0, 0.0, 400.0, TITLE_BAR_HEIGHT);
+        let controls = [WindowControl::Minimize, WindowControl::Maximize, WindowControl::Close];
+        for mut theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK, Theme::LIGHT, Theme::DARK] {
+            theme.prominent_window_controls = true;
+            let surface = theme.shell.window_background;
+            let mut list = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            WindowDecoration::new("Settings", WindowInteraction::default())
+                .active(false)
+                .integrated(surface, false)
+                .paint(
+                    bounds,
+                    &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+                );
+            let buttons: Vec<_> = list.commands().iter().filter_map(|command| match command {
+                DrawCommand::FillRoundedRect { color, .. } => Some(color.over(surface)),
+                _ => None,
+            }).collect();
+            let outlines: Vec<_> = list.commands().iter().filter_map(|command| match command {
+                DrawCommand::StrokeInsideRoundedRect { color, .. } => Some(*color),
+                _ => None,
+            }).collect();
+            let icons: Vec<_> = list.commands().iter().filter_map(|command| match command {
+                DrawCommand::DrawSvg { command } => Some(command),
+                _ => None,
+            }).collect();
+            assert_eq!(icons.len(), 3);
+            assert_eq!(buttons.len(), 3);
+            assert_eq!(outlines.len(), 3);
+            for (index, control) in controls.into_iter().enumerate() {
+                assert_eq!(&icons[index].svg, control_svg(control));
+                assert_eq!(icons[index].bounds.size, Size::new(24.0, 24.0));
+                assert!(icons[index].tint.unwrap().contrast_ratio(buttons[index]) >= 4.5);
+                assert!(outlines[index].contrast_ratio(surface) >= 3.0);
+            }
+        }
+    }
+
     #[test]
     fn controls_share_hit_and_paint_geometry_with_small_fixed_icons() {
         for width in [240., 800., 1920.] {

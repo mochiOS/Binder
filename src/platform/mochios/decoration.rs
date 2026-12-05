@@ -761,7 +761,7 @@ fn render_title_bar(
     // TextMeasurer checks the user's font registry on construction. Keep
     // that filesystem access out of Binder's desktop-startup handshake.
     let text = text.get_or_insert_with(TextMeasurer::new);
-    let mut decoration = WindowDecoration::new(title, interaction).active(active).maximized(style.maximized);
+    let mut decoration = WindowDecoration::new(title, interaction).active(active);
     if style.integrated {
         decoration = decoration.integrated(Color::from_rgba_hex(style.background), style.separator);
     }
@@ -769,8 +769,10 @@ fn render_title_bar(
     let mut theme = Theme::current();
     if style.integrated {
         let c = Color::from_rgba_hex(style.background);
+        let prominent = theme.prominent_window_controls;
         theme = theme.design_system.theme(c.readable_foreground() == Color::WHITE)
             .with_symbols(theme.symbols);
+        theme.prominent_window_controls = prominent;
     }
     let mut context = PaintContext::new(
         &mut display_list,

@@ -156,8 +156,7 @@ pub(crate) fn view(
 
     let mut decoration =
         window_decoration::WindowDecoration::new(window.title.clone(), window.interaction)
-            .active(focused)
-            .maximized(window.restore_frame.is_some());
+            .active(focused);
     if let Some(config) = window.decoration.filter(|_| window.integrated()) {
         decoration = decoration.integrated(config.background, config.separator);
     }
