@@ -1,10 +1,13 @@
 use std::cell::{Cell, RefCell};
-use std::fs;
+use std::{fs, io, sync::mpsc, thread};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use appcore::localization::Language;
+
 use crate::platform::{AppInfo, DesktopPlatform, SystemAction};
 use viewkit::{
+    dispatch::UiSubscription,
     event::{EventContext, EventResult, ViewEvent},
     platform::{CursorIcon, Key, PointerButton},
     prelude::*,
@@ -13,6 +16,7 @@ use viewkit::{
 
 const MAX_RESULTS: usize = 7;
 const MAX_INDEXED_FILES: usize = 2048;
+const MAX_SCANNED_ENTRIES: usize = 8192;
 const MAX_FILE_DEPTH: usize = 4;
 const SETTINGS_BUNDLE_ID: &str = "org.mochios.settings";
 
@@ -21,8 +25,24 @@ pub(crate) struct SpotlightState {
     search: TextFieldInteractionState,
     selected: usize,
     ignore_next_space: bool,
-    files_indexed: bool,
-    files: Vec<PathBuf>,
+    file_index: FileIndex,
+}
+
+#[derive(Default)]
+enum FileIndex {
+    #[default]
+    Idle,
+    Scanning { _notification: UiSubscription },
+    Ready(Vec<PathBuf>),
+}
+
+impl FileIndex {
+    fn files(&self) -> &[PathBuf] {
+        match self {
+            Self::Ready(files) => files,
+            _ => &[],
+        }
+    }
 }
 
 impl Default for SpotlightState {
@@ -32,9 +52,34 @@ impl Default for SpotlightState {
             search: TextFieldInteractionState::new(),
             selected: 0,
             ignore_next_space: false,
-            files_indexed: false,
-            files: Vec::new(),
+            file_index: FileIndex::default(),
         }
+    }
+}
+
+impl SpotlightState {
+    fn request_file_index(
+        state: &Rc<RefCell<Self>>,
+        scan: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+    ) -> io::Result<()> {
+        if !matches!(state.borrow().file_index, FileIndex::Idle) {
+            return Ok(());
+        }
+        let (send, receive) = mpsc::sync_channel(1);
+        let weak = Rc::downgrade(state);
+        let subscription = UiSubscription::new(move || {
+            if let (Some(state), Ok(files)) = (weak.upgrade(), receive.try_recv()) {
+                state.borrow_mut().file_index = FileIndex::Ready(files);
+            }
+        }).map_err(io::Error::other)?;
+        let notify = subscription.notifier();
+        thread::Builder::new().name("binder-spotlight-files".into()).spawn(move || {
+            if send.send(scan()).is_ok() {
+                notify.notify();
+            }
+        })?;
+        state.borrow_mut().file_index = FileIndex::Scanning { _notification: subscription };
+        Ok(())
     }
 }
 
@@ -68,6 +113,7 @@ pub(crate) struct SpotlightLayer<C> {
     hovered: Cell<Option<usize>>,
     pressed: Cell<Option<usize>>,
     icon_cache: super::app_icon::AppIcons,
+    language: Language,
 }
 
 impl<C: View> SpotlightLayer<C> {
@@ -96,11 +142,17 @@ impl<C: View> SpotlightLayer<C> {
             hovered: Cell::new(None),
             pressed: Cell::new(None),
             icon_cache: super::app_icon::AppIcons::default(),
+            language: Language::English,
         }
     }
 
     pub(super) fn with_icon_cache(mut self, cache: super::app_icon::AppIcons) -> Self {
         self.icon_cache = cache;
+        self
+    }
+
+    pub(super) fn with_language(mut self, language: Language) -> Self {
+        self.language = language;
         self
     }
 
@@ -110,15 +162,16 @@ impl<C: View> SpotlightLayer<C> {
         self.control_center_open.set(false);
         self.notification_center_open.set(false);
         self.app_library_open.set(false);
-        let mut state = self.state.borrow_mut();
-        state.open = true;
-        state.search.set_value("");
-        state.search.set_focused(true);
-        state.selected = 0;
-        state.ignore_next_space = true;
-        if !state.files_indexed {
-            state.files = index_home_files();
-            state.files_indexed = true;
+        {
+            let mut state = self.state.borrow_mut();
+            state.open = true;
+            state.search.set_value("");
+            state.search.set_focused(true);
+            state.selected = 0;
+            state.ignore_next_space = true;
+        }
+        if let Err(error) = SpotlightState::request_file_index(&self.state, index_home_files) {
+            eprintln!("Spotlight file search could not start: {error}");
         }
         self.hovered.set(None);
         self.pressed.set(None);
@@ -141,12 +194,14 @@ impl<C: View> SpotlightLayer<C> {
 
     fn results(&self) -> Vec<SearchResult> {
         let state = self.state.borrow();
-        build_results(&state.search.value(), &self.apps.get(), &state.files)
+        build_results(&state.search.value(), &self.apps.get(), state.file_index.files())
     }
 
     fn search_field(&self) -> TextField {
         TextField::with_interaction(self.state.borrow().search.clone())
-            .placeholder("Search apps, files, settings, and actions")
+            .placeholder(self.language.text(
+                "Search apps, files, settings, and actions", "アプリ、ファイル、設定、操作を検索",
+            ))
             .size(TextFieldSize::Large)
             .leading_symbol(SymbolName::Search)
     }
@@ -291,7 +346,13 @@ impl<C: View> View for SpotlightLayer<C> {
         self.search_field().paint(search, context);
 
         if results.is_empty() {
-            Text::styled("No results", TextRole::Label)
+            let searching = matches!(self.state.borrow().file_index, FileIndex::Scanning { .. });
+            let message = if searching {
+                self.language.text("Searching files…", "ファイルを検索中…")
+            } else {
+                self.language.text("No results", "結果がありません")
+            };
+            Text::styled(message, TextRole::Label)
                 .alignment(TextAlignment::Center)
                 .color(theme.list.secondary_foreground)
                 .paint(Self::row_rect(panel, 0, theme), context);
@@ -653,34 +714,34 @@ const SYSTEM_ACTIONS: &[(&str, &[&str], SymbolName, SystemAction)] = &[
 ];
 
 fn index_home_files() -> Vec<PathBuf> {
-    let root = std::env::var("HOME")
+    let root = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/home"));
+        .unwrap_or_else(|| PathBuf::from("/home"));
+    index_files(root)
+}
+
+fn index_files(root: PathBuf) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![(root, 0usize)];
-    while let Some((directory, depth)) = pending.pop() {
-        if files.len() >= MAX_INDEXED_FILES {
-            break;
-        }
+    let mut scanned = 0;
+    'directories: while let Some((directory, depth)) = pending.pop() {
         let Ok(entries) = fs::read_dir(directory) else {
             continue;
         };
-        for entry in entries.flatten() {
-            if files.len() >= MAX_INDEXED_FILES {
-                break;
+        for entry in entries {
+            if scanned == MAX_SCANNED_ENTRIES || files.len() == MAX_INDEXED_FILES {
+                break 'directories;
             }
-            let path = entry.path();
-            let hidden = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with('.'));
-            if hidden {
+            scanned += 1;
+            let Ok(entry) = entry else { continue };
+            if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            if path.is_dir() && depth < MAX_FILE_DEPTH {
-                pending.push((path, depth + 1));
-            } else if path.is_file() {
-                files.push(path);
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() && depth < MAX_FILE_DEPTH {
+                pending.push((entry.path(), depth + 1));
+            } else if kind.is_file() {
+                files.push(entry.path());
             }
         }
     }
@@ -853,7 +914,7 @@ mod tests {
     #[test]
     fn launcher_search_closes_and_clears_on_escape_focus_loss_and_capture_denial() {
         let state = Rc::new(RefCell::new(SpotlightState {
-            files_indexed: true,
+            file_index: FileIndex::Ready(Vec::new()),
             ..SpotlightState::default()
         }));
         let layer = SpotlightLayer::new(
@@ -902,6 +963,50 @@ mod tests {
             assert!(!state.borrow().open);
             assert!(state.borrow().search.value().is_empty());
         }
+    }
+
+    #[test]
+    fn application_search_responds_while_the_file_scan_is_blocked() {
+        let state = Rc::new(RefCell::new(SpotlightState::default()));
+        let (entered, started) = mpsc::channel();
+        let (finish, waiting) = mpsc::channel();
+        SpotlightState::request_file_index(&state, move || {
+            entered.send(()).unwrap();
+            let _ = waiting.recv();
+            Vec::new()
+        }).unwrap();
+        started.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+
+        let edit = AppInfo {
+            name: "Edit".into(), bundle_id: "org.mochios.edit".into(), root: PathBuf::new(),
+            version: String::new(), developer: String::new(), entry: String::new(),
+            description: String::new(), icon: None, resources: Vec::new(),
+        };
+        let activation = Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default()));
+        let layer = SpotlightLayer::new(
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)),
+            State::new(vec![edit]), activation.clone(),
+            State::new(false), State::new(false), State::new(false), State::new(false),
+        );
+        let theme = Theme::LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        layer.open(&mut context);
+        assert!(state.borrow().open);
+        assert!(matches!(state.borrow().file_index, FileIndex::Scanning { .. }));
+        layer.handle_event(bounds, &ViewEvent::TextInput { text: "edit".into() }, &mut context);
+        let result = layer.results().into_iter().next().expect("application results remain available");
+        assert!(matches!(result.action, SearchAction::Application(app) if app.bundle_id == "org.mochios.edit"));
+        layer.handle_event(bounds, &ViewEvent::KeyPressed {
+            key: Key::Enter, modifiers: KeyModifiers::default(),
+        }, &mut context);
+        assert!(!state.borrow().open);
+        use super::super::app_library::PendingActivationStep;
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::PresentClosedFrame));
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::Launch(app)
+            if app.bundle_id == "org.mochios.edit"));
+        finish.send(()).unwrap();
     }
 
     #[test]

@@ -218,6 +218,7 @@ pub(crate) fn view(
         notification_center_open,
         app_library_open,
     )
+    .with_language(system_bar.with(|state| state.interface_language).unwrap_or(appcore::localization::Language::English))
     .with_icon_cache(icon_cache.clone());
     let root = PointerTracker::new(root, Rc::clone(&cursor_pointer)).with_chrome(chrome);
 
