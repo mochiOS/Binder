@@ -32,5 +32,7 @@ pub(crate) const CONTROL_SLIDER_HEIGHT: f32 = CONTROL_SIZE * 2.0 + CONTROL_GAP;
 pub(crate) const PANEL_PADDING: f32 = 8.0;
 pub(crate) const STATUS_HEIGHT: f32 = 34.0;
 pub(crate) const STATUS_DATE_MIN_WIDTH: f32 = 104.0;
+pub(crate) const STATUS_INPUT_MIN_WIDTH: f32 = 16.0;
+pub(crate) const STATUS_INPUT_HIT_PADDING: f32 = 4.0;
 pub(crate) const STATUS_FONT_SIZE: f32 = 14.0;
 pub(crate) const STATUS_LINE_HEIGHT: f32 = 20.0;

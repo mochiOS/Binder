@@ -137,8 +137,9 @@ pub(crate) fn view(
         logo,
         status,
         clock,
-        clock_state: state,
+        label_state: state,
         clock_width: Cell::new(metrics::STATUS_DATE_MIN_WIDTH),
+        input_width: Cell::new(metrics::STATUS_INPUT_MIN_WIDTH),
         entries,
         preferences,
         palette,
@@ -154,8 +155,9 @@ pub(crate) struct SystemBar {
     logo: Button,
     status: Button,
     clock: Button,
-    clock_state: State<SystemBarState>,
+    label_state: State<SystemBarState>,
     clock_width: Cell<f32>,
+    input_width: Cell<f32>,
     entries: Vec<StatusEntry>,
     preferences: Rc<RefCell<ControlCenterPreferences>>,
     palette: Rc<Cell<ChromePalette>>,
@@ -199,9 +201,9 @@ fn logo_frame(bounds: Rect) -> Rect {
         44.0,
     )
 }
-fn entry_width(item: &Item) -> f32 {
+fn entry_width(item: &Item, input_width: f32) -> f32 {
     match item.action {
-        ItemAction::ToggleInput => 16.0,
+        ItemAction::ToggleInput => input_width,
         ItemAction::ShowBattery => 32.0,
         _ => 24.0,
     }
@@ -209,9 +211,9 @@ fn entry_width(item: &Item) -> f32 {
 fn hit_frame(item: &Item, frame: Rect) -> Rect {
     if item.action == ItemAction::ToggleInput {
         Rect::new(
-            frame.origin.x - 4.0,
+            frame.origin.x - metrics::STATUS_INPUT_HIT_PADDING,
             frame.origin.y,
-            frame.size.width + 8.0,
+            frame.size.width + metrics::STATUS_INPUT_HIT_PADDING * 2.0,
             frame.size.height,
         )
     } else {
@@ -286,24 +288,22 @@ impl SystemBar {
                 hit_frame(&self.entries[*index].item, *frame).contains(position)
             })
     }
-    pub(crate) fn measure_clock(&self, context: &mut PaintContext<'_>) {
-        let label = status_label(
-            clock_label(&self.clock_state),
-            TextAlignment::Start,
-            self.palette.get().foreground,
-            context.typography.label.weight.0,
-        );
-        let size = label.measure(
-            Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY)),
-            &mut MeasureContext {
-                theme: context.theme,
-                typography: context.typography,
-                text_measurer: context.text_measurer,
-            },
-        );
-        let width = size.width.ceil() + metrics::PANEL_PADDING;
+    pub(crate) fn measure_labels(&self, context: &mut PaintContext<'_>) {
+        let foreground = self.palette.get().foreground;
+        let weight = context.typography.label.weight.0;
+        let mut measure = MeasureContext {
+            theme: context.theme,
+            typography: context.typography,
+            text_measurer: context.text_measurer,
+        };
+        let natural = Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY));
+        let clock = status_label(clock_label(&self.label_state), TextAlignment::Start, foreground, weight)
+            .measure(natural, &mut measure);
+        let input = status_label(input_label(&self.label_state), TextAlignment::Center, foreground, weight)
+            .measure(natural, &mut measure);
         self.clock_width
-            .set(width.max(metrics::STATUS_DATE_MIN_WIDTH));
+            .set((clock.width.ceil() + metrics::PANEL_PADDING).max(metrics::STATUS_DATE_MIN_WIDTH));
+        self.input_width.set(input_indicator_width(input.width));
     }
     fn resolved_frames(&self, bounds: Rect) -> StatusLayout {
         let preferences = self.preferences.borrow();
@@ -331,7 +331,7 @@ impl SystemBar {
             {
                 continue;
             }
-            let width = entry_width(&entry.item);
+            let width = entry_width(&entry.item, self.input_width.get());
             // Overflow retains its menu entry and saved pin preference.
             if cursor + width + metrics::STATUS_MENU_SPACE > maximum {
                 continue;
@@ -491,7 +491,7 @@ impl View for SystemBar {
         c.constrain(Size::new(c.maximum.width, metrics::SYSTEM_HEIGHT))
     }
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        self.measure_clock(context);
+        self.measure_labels(context);
         self.paint_part(0, bounds, context);
         self.paint_part(1, bounds, context);
     }
@@ -542,11 +542,19 @@ fn status_label(
         .single_line(true)
         .center_visible_ink(true)
 }
+fn input_label(state: &State<SystemBarState>) -> &'static str {
+    if state.with(|state| state.japanese_input) { "あ" } else { "A" }
+}
+
+fn input_indicator_width(glyph_width: f32) -> f32 {
+    (glyph_width.ceil() - metrics::STATUS_INPUT_HIT_PADDING * 2.0).max(metrics::STATUS_INPUT_MIN_WIDTH)
+}
+
 struct InputLanguage(State<SystemBarState>, Rc<Cell<ChromePalette>>);
 impl View for InputLanguage {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         status_label(
-            if self.0.with(|state| state.japanese_input) { "あ" } else { "A" },
+            input_label(&self.0),
             TextAlignment::Center,
             self.1.get().foreground,
             context.typography.label.weight.0,
@@ -606,8 +614,9 @@ mod tests {
         SystemBar {
             logo: Button::new(""),
             clock: Button::new(""),
-            clock_state: State::new(SystemBarState::default()),
+            label_state: State::new(SystemBarState::default()),
             clock_width: Cell::new(metrics::STATUS_DATE_MIN_WIDTH),
+            input_width: Cell::new(metrics::STATUS_INPUT_MIN_WIDTH),
             entries,
             preferences: Rc::new(RefCell::new(ControlCenterPreferences::default())),
             palette: Rc::new(Cell::new(ChromePalette::default())),
@@ -755,13 +764,13 @@ mod tests {
         let mut list = DisplayList::new();
         let date = "Wednesday 27 September";
         let time = "23:59";
-        bar.clock_state.update(|state| {
+        bar.label_state.update(|state| {
             state.clock.date = date.into();
             state.clock.time = time.into();
         });
         bar.clock = Button::new("")
             .content_padding(false)
-            .content(Clock(bar.clock_state.clone(), bar.palette.clone()));
+            .content(Clock(bar.label_state.clone(), bar.palette.clone()));
         bar.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer));
         let layout = bar.resolved_frames(bounds);
         assert!(layout.date.size.width > default_layout.date.size.width);
@@ -773,6 +782,24 @@ mod tests {
         let narrow = bar.resolved_frames(Rect::new(0.0, 0.0, 190.0, metrics::SYSTEM_HEIGHT));
         assert!(narrow.pill.origin.x >= 0.0);
         assert!(narrow.date.size.width < layout.date.size.width);
+    }
+
+    #[test]
+    fn enlarged_input_glyph_fits_without_moving_the_other_controls() {
+        let bar = bar(Rc::new(Cell::new(0)));
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut measurer = TextMeasurer::new();
+        let glyph = status_label("あ", TextAlignment::Center, Color::BLACK, theme.typography.label.weight.0)
+            .font_size(28.0).measure_unbounded(&mut measurer);
+        let bounds = Rect::new(0.0, 0.0, 1280.0, metrics::SYSTEM_HEIGHT);
+        let regular = bar.resolved_frames(bounds);
+        bar.input_width.set(input_indicator_width(glyph.width));
+        let enlarged = bar.resolved_frames(bounds);
+        let (index, frame) = enlarged.entries[0];
+        assert_eq!(bar.entries[index].item.action, ItemAction::ToggleInput);
+        assert!(glyph.width > hit_frame(&bar.entries[index].item, regular.entries[0].1).size.width);
+        assert!(glyph.width <= hit_frame(&bar.entries[index].item, frame).size.width);
+        assert_eq!(enlarged.entries[1..], regular.entries[1..]);
     }
 
     #[test]
