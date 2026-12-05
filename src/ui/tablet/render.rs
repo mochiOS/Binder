@@ -9,6 +9,7 @@ pub(super) struct Geometry {
     pub application: Rect,
     pub dock: Rect,
     pub edge: Rect,
+    pub finish_edit: Rect,
     pub keyboard: Option<keyboard::KeyboardGeometry>,
     pub search: Rect,
     pub gap: f32,
@@ -149,6 +150,13 @@ impl Geometry {
             bounds.size.width,
             footer,
         );
+        let edit_height = theme.controls.touch_height.min((edge.origin.y - canvas.origin.y).max(0.0));
+        let finish_edit = Rect::new(
+            canvas.origin.x,
+            edge.origin.y - edit_height,
+            (edit_height * 2.0).min(canvas.size.width),
+            edit_height,
+        );
         let search_width = (bounds.size.width - gap * 4.0).clamp(44.0, 560.0);
         let search = Rect::new(
             bounds.origin.x + (bounds.size.width - search_width) * 0.5,
@@ -168,6 +176,7 @@ impl Geometry {
             ),
             dock,
             edge,
+            finish_edit,
             keyboard: None,
             search,
             gap,
@@ -484,12 +493,21 @@ impl TabletShell {
         NotificationSheetLayout::new(geometry, &Theme::current()).controls
     }
 
+    pub(super) fn finish_edit_button(&self) -> Button {
+        Button::with_interaction_and_label(
+            self.state.borrow().finish_edit.clone(),
+            self.language().text("Done", "完了"),
+        )
+        .style(ButtonStyle::Accent)
+        .size(ButtonSize::Touch)
+    }
+
     pub(super) fn notification_settings_button(&self) -> Button {
         Button::with_interaction_and_label(self.state.borrow().notification_settings.clone(), "")
             .style(ButtonStyle::Standard)
             .size(ButtonSize::Touch)
             .radius(CornerRadius::Full)
-            .accessibility_label("Quick settings")
+            .accessibility_label(self.language().text("Quick settings", "クイック設定"))
             .content(
                 Icon::new(SymbolName::ChevronDown).size(Theme::current().layout.control_icon_size),
             )
@@ -566,15 +584,7 @@ impl TabletShell {
         }
         match surface {
             Surface::Home => {
-                if state.editing
-                    && Rect::new(
-                        geometry.bounds.origin.x + geometry.gap,
-                        geometry.edge.origin.y - 36.0,
-                        80.0,
-                        36.0,
-                    )
-                    .contains(point)
-                {
+                if state.editing && geometry.finish_edit.contains(point) {
                     return Some(Hit::Done);
                 }
                 if geometry.dock.contains(point) {
@@ -855,18 +865,7 @@ impl TabletShell {
                 );
         }
         if state.editing {
-            Button::new("Done")
-                .style(ButtonStyle::Ghost)
-                .content(Text::label("Done").color(Color::WHITE))
-                .paint(
-                    Rect::new(
-                        geometry.bounds.origin.x + geometry.gap,
-                        geometry.edge.origin.y - 36.0,
-                        80.0,
-                        36.0,
-                    ),
-                    context,
-                );
+            self.finish_edit_button().paint(geometry.finish_edit, context);
         }
     }
 
@@ -927,7 +926,7 @@ impl TabletShell {
                 ),
                 context,
             );
-        Text::styled("Applications", TextRole::TitleMedium)
+        Text::styled(self.language().text("Applications", "アプリケーション"), TextRole::TitleMedium)
             .alignment(TextAlignment::Center)
             .paint(
                 Rect::new(
@@ -960,7 +959,7 @@ impl TabletShell {
             }
         }
         if filtered.is_empty() {
-            Text::styled("No applications found", TextRole::Body)
+            Text::styled(self.language().text("No applications found", "アプリケーションが見つかりません"), TextRole::Body)
                 .alignment(TextAlignment::Center)
                 .paint(body, context);
         }
@@ -972,7 +971,7 @@ impl TabletShell {
         let scroll = self.state.borrow().switch_scroll.value;
         let mut requested_preview = false;
         if entries.is_empty() {
-            Text::styled("No running applications", TextRole::TitleMedium)
+            Text::styled(self.language().text("No running applications", "実行中のアプリケーションはありません"), TextRole::TitleMedium)
                 .alignment(TextAlignment::Center)
                 .color(Color::WHITE)
                 .paint(geometry.application, context);
@@ -1082,7 +1081,7 @@ impl TabletShell {
                 );
                 context.display_list.push(DrawCommand::PopClip);
             } else {
-                Text::styled("Application is running", TextRole::Caption)
+                Text::styled(self.language().text("Application is running", "アプリケーションを実行中"), TextRole::Caption)
                     .alignment(TextAlignment::Center)
                     .paint(preview, context);
             }
@@ -1434,6 +1433,21 @@ mod tests {
             assert!(press.update(Point::new(24.0, 20.0), false, now));
             assert!(!press.update(start, true, now));
             assert!(!press.update(Point::new(35.0, 20.0), false, now));
+        }
+    }
+
+    #[test]
+    fn home_editing_control_meets_the_touch_target_without_covering_navigation() {
+        for (width, height) in [(800., 1100.), (1280., 800.), (600., 480.)] {
+            for theme in [Theme::LIGHT, Theme::DARK] {
+                let layout = Geometry::new(Rect::new(0., 0., width, height), &theme, 3);
+                let button = layout.finish_edit;
+                assert!(button.size.width >= theme.controls.touch_height);
+                assert_eq!(button.size.height, theme.controls.touch_height);
+                assert_eq!(button.origin.y + button.size.height, layout.edge.origin.y);
+                assert!(layout.canvas.origin.x <= button.origin.x);
+                assert!(layout.dock.origin.x > button.origin.x + button.size.width);
+            }
         }
     }
 

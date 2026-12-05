@@ -120,7 +120,7 @@ impl HomeLayout {
         changed
     }
 
-    pub fn move_item(&mut self, id: u64, slot: Slot, combine: bool) -> bool {
+    pub fn move_item(&mut self, id: u64, slot: Slot, combine: bool, folder_name: &str) -> bool {
         if slot.row >= ROWS || slot.column >= 256 {
             return false;
         }
@@ -139,7 +139,7 @@ impl HomeLayout {
                 match &mut self.items[target].kind {
                     ItemKind::Application(other) => {
                         self.items[target].kind = ItemKind::Folder {
-                            name: String::from("Folder"),
+                            name: folder_name.into(),
                             applications: vec![other.clone(), application],
                         };
                     }
@@ -271,11 +271,11 @@ mod tests {
     fn folder_placement_round_trips_without_copying_app_metadata() {
         let mut layout = HomeLayout::default();
         layout.synchronize(["org.test.one", "org.test.two"].into_iter());
-        assert!(layout.move_item(1, Slot { column: 0, row: 1 }, true));
+        assert!(layout.move_item(1, Slot { column: 0, row: 1 }, true, "フォルダー"));
         assert_eq!(layout.items.len(), 1);
         assert_eq!(HomeLayout::parse(&layout.encode()), Some(layout.clone()));
         assert!(!layout.synchronize(["org.test.one", "org.test.two"].into_iter()));
-        assert!(layout.move_item(2, Slot { column: 8, row: 2 }, false));
+        assert!(layout.move_item(2, Slot { column: 8, row: 2 }, false, "フォルダー"));
         assert_eq!(HomeLayout::parse(&layout.encode()), Some(layout));
         assert!(HomeLayout::parse("{\"version\":2,\"items\":[]}").is_none());
     }
