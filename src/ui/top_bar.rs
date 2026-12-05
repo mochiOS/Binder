@@ -297,7 +297,7 @@ impl SystemBar {
             text_measurer: context.text_measurer,
         };
         let natural = Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY));
-        let clock = status_label(clock_label(&self.label_state), TextAlignment::Start, foreground, weight)
+        let clock = status_label(self.label_state.with(SystemBarState::clock_label), TextAlignment::Start, foreground, weight)
             .measure(natural, &mut measure);
         let input = status_label(input_label(&self.label_state), TextAlignment::Center, foreground, weight)
             .measure(natural, &mut measure);
@@ -565,39 +565,13 @@ struct Clock(State<SystemBarState>, Rc<Cell<ChromePalette>>);
 impl View for Clock {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         status_label(
-            clock_label(&self.0),
+            self.0.with(SystemBarState::clock_label),
             TextAlignment::Start,
             self.1.get().foreground,
             context.typography.label.weight.0,
         ).paint(bounds, context);
     }
 }
-fn clock_label(state: &State<SystemBarState>) -> String {
-    state.with(|state| {
-        let clock = &state.clock;
-        if clock.date.is_empty() {
-            return clock.time.clone();
-        }
-        let date = short_date(&clock.date);
-        if clock.time.is_empty() { date } else { format!("{date}, {}", clock.time) }
-    })
-}
-fn short_date(date: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    if let Some((month, day)) = date
-        .split_whitespace()
-        .next()
-        .and_then(|value| value.split_once('/'))
-        && let (Ok(month), Ok(day)) = (month.parse::<usize>(), day.parse::<u32>())
-        && let Some(month) = month.checked_sub(1).and_then(|index| MONTHS.get(index))
-    {
-        return format!("{day} {month}");
-    }
-    date.to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -782,6 +756,38 @@ mod tests {
         let narrow = bar.resolved_frames(Rect::new(0.0, 0.0, 190.0, metrics::SYSTEM_HEIGHT));
         assert!(narrow.pill.origin.x >= 0.0);
         assert!(narrow.date.size.width < layout.date.size.width);
+    }
+
+    #[test]
+    fn clock_follows_the_interface_language_independently_of_input_and_keeps_pinned_controls_aligned() {
+        use appcore::localization::Language;
+        use viewkit::draw_command::{DisplayList, DrawCommand};
+
+        let mut bar = bar(Rc::new(Cell::new(0)));
+        bar.clock = Button::new("")
+            .content_padding(false)
+            .content(Clock(bar.label_state.clone(), bar.palette.clone()));
+        let bounds = Rect::new(0.0, 0.0, 1280.0, metrics::SYSTEM_HEIGHT);
+        let pinned = bar.resolved_frames(bounds).entries;
+        let mut measurer = TextMeasurer::new();
+        let theme = Theme::MATERIAL_LIGHT;
+        for (language, expected) in [
+            (Language::English, "5 Dec, 13:49"),
+            (Language::Japanese, "12月5日 13:49"),
+        ] {
+            bar.label_state.update(|state| {
+                state.clock.date = "12/05 Sat".into();
+                state.clock.time = "13:49".into();
+                state.interface_language = Some(language);
+            });
+            let mut display = DisplayList::new();
+            bar.paint(bounds, &mut PaintContext::new(&mut display, &theme, &theme.typography, &mut measurer));
+            assert!(display.commands().iter().any(|draw| matches!(draw,
+                DrawCommand::DrawText { command } if command.text == expected
+            )));
+            assert!(!bar.label_state.with(|state| state.japanese_input));
+            assert_eq!(bar.resolved_frames(bounds).entries, pinned);
+        }
     }
 
     #[test]

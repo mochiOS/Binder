@@ -6,6 +6,7 @@ use std::{
         mpsc,
     },
 };
+use appcore::localization::Language;
 use viewkit::{dispatch::UiSubscription, prelude::State};
 
 use super::{AppInfo, read_apps};
@@ -17,14 +18,15 @@ pub(super) struct ApplicationCatalog {
 }
 
 impl ApplicationCatalog {
-    pub(super) fn start(apps: State<Vec<AppInfo>>) -> io::Result<Self> {
+    pub(super) fn start(apps: State<Vec<AppInfo>>, language: State<Option<Language>>) -> io::Result<Self> {
         let (requests, pending) = mpsc::sync_channel(1);
         let (updates, results) = mpsc::sync_channel(1);
         let busy = Arc::new(AtomicBool::new(false));
         let active = busy.clone();
         let subscription = UiSubscription::new(move || {
-            if let Ok(discovered) = results.try_recv() {
+            if let Ok((discovered, current_language)) = results.try_recv() {
                 apps.set_if_changed(discovered);
+                language.set_if_changed(Some(current_language));
                 active.store(false, Ordering::Release);
             }
         })
@@ -34,7 +36,8 @@ impl ApplicationCatalog {
             .name("binder-applications".into())
             .spawn(move || {
                 while pending.recv().is_ok() {
-                    if updates.send(read_apps()).is_err() || !notify.notify() {
+                    let current_language = Language::current();
+                    if updates.send((read_apps(), current_language)).is_err() || !notify.notify() {
                         break;
                     }
                 }

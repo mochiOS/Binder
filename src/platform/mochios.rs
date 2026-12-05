@@ -49,6 +49,8 @@ const LINUX_SERVICE_NAME: &str = "linux.service";
 pub struct MochiOsPlatform {
     input_mode: viewkit::environment::InputMode,
     system_bar: SystemBarState,
+    #[cfg(target_os = "mochios")]
+    interface_language: State<Option<appcore::localization::Language>>,
     #[cfg(not(target_os = "mochios"))]
     apps: Vec<AppInfo>,
     #[cfg(target_os = "mochios")]
@@ -90,6 +92,8 @@ impl MochiOsPlatform {
     pub fn with_context_menu_state(context_menu_state: State<Option<ContextMenuModel>>) -> Self {
         Self {
             system_bar: SystemBarState::default(),
+            #[cfg(target_os = "mochios")]
+            interface_language: State::new(None),
             input_mode: viewkit::environment::InputMode::Pointer,
             #[cfg(not(target_os = "mochios"))]
             apps: read_apps(),
@@ -126,7 +130,7 @@ impl MochiOsPlatform {
 
     #[cfg(target_os = "mochios")]
     fn start_application_catalog(&mut self) {
-        match catalog::ApplicationCatalog::start(self.apps.clone()) {
+        match catalog::ApplicationCatalog::start(self.apps.clone(), self.interface_language.clone()) {
             Ok(catalog) => self.application_catalog = Some(catalog),
             Err(error) => mochi_user_platform::logln!(
                 "Binder.app: application catalog worker failed: {error}"
@@ -1026,6 +1030,12 @@ impl DesktopPlatform for MochiOsPlatform {
         }
 
         let children_changed = self.reap_exited_children()?;
+        #[cfg(target_os = "mochios")]
+        let language = self.interface_language.get();
+        #[cfg(not(target_os = "mochios"))]
+        let language = Some(appcore::localization::Language::current());
+        let language_changed = self.system_bar.interface_language != language;
+        self.system_bar.interface_language = language;
         let clock = read_clock()?;
         let clock_changed = self.system_bar.clock != clock;
         if clock_changed {
@@ -1068,6 +1078,7 @@ impl DesktopPlatform for MochiOsPlatform {
 
         Ok(children_changed
             || clock_changed
+            || language_changed
             || input_method_changed
             || network_changed
             || cards_changed

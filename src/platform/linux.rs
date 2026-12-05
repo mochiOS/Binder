@@ -784,6 +784,7 @@ pub(super) fn run_internal_process(entry: &str) -> Result<(), PlatformError> {
 fn read_system_bar_state() -> Result<SystemBarState, PlatformError> {
     Ok(SystemBarState {
         clock: read_clock()?,
+        interface_language: Some(appcore::localization::Language::current()),
         japanese_input: viewkit::platform::input_method::enabled().unwrap_or(false),
         // The host preview does not control mochiOS hardware services. Keep
         // unavailable capabilities honest instead of inventing device state.

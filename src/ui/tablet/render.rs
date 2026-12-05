@@ -1295,7 +1295,7 @@ impl TabletShell {
         };
         if surface != Surface::Notifications {
             Text::styled(
-                format!("{}  {}", system.clock.date, system.clock.time),
+                system.clock_label(),
                 TextRole::Caption,
             )
             .color(foreground)

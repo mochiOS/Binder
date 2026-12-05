@@ -3,6 +3,7 @@ pub(crate) mod linux;
 
 mod mochios;
 
+use appcore::localization::Language;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -62,6 +63,41 @@ pub struct NativeWindow {
 pub struct ClockState {
     pub date: String,
     pub time: String,
+}
+
+impl ClockState {
+    pub(crate) fn compact_label(&self, language: Language) -> String {
+        if self.date.is_empty() {
+            return self.time.clone();
+        }
+        let date = compact_date(&self.date, language);
+        if self.time.is_empty() {
+            date
+        } else {
+            let separator = language.text(", ", " ");
+            format!("{date}{separator}{}", self.time)
+        }
+    }
+}
+
+fn compact_date(date: &str, language: Language) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    if let Some((month, day)) = date
+        .split_whitespace()
+        .next()
+        .and_then(|value| value.split_once('/'))
+        && let (Ok(month), Ok(day)) = (month.parse::<usize>(), day.parse::<u32>())
+        && let Some(short_month) = month.checked_sub(1).and_then(|index| MONTHS.get(index))
+        && (1..=31).contains(&day)
+    {
+        return match language {
+            Language::English => format!("{day} {short_month}"),
+            Language::Japanese => format!("{month}月{day}日"),
+        };
+    }
+    date.to_owned()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -211,11 +247,18 @@ pub struct BatteryState {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemBarState {
     pub clock: ClockState,
+    pub interface_language: Option<Language>,
     pub japanese_input: bool,
     pub notifications: NotificationState,
     pub network: NetworkState,
     pub volume: VolumeState,
     pub battery: BatteryState,
+}
+
+impl SystemBarState {
+    pub(crate) fn clock_label(&self) -> String {
+        self.clock.compact_label(self.interface_language.unwrap_or(Language::English))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
