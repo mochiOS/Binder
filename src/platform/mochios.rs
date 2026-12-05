@@ -720,6 +720,9 @@ impl DesktopPlatform for MochiOsPlatform {
     ) -> Result<Option<viewkit::prelude::Color>, PlatformError> {
         #[cfg(target_os = "mochios")]
         {
+            if !self.shell_presented {
+                return Ok(None);
+            }
             self.decoration_manager
                 .as_ref()
                 .ok_or(PlatformError::ServiceUnavailable)?
@@ -736,6 +739,9 @@ impl DesktopPlatform for MochiOsPlatform {
     fn native_windows_overlap(&self, area: viewkit::prelude::Rect) -> Result<bool, PlatformError> {
         #[cfg(target_os = "mochios")]
         {
+            if !self.shell_presented {
+                return Ok(false);
+            }
             self.decoration_manager
                 .as_ref()
                 .ok_or(PlatformError::ServiceUnavailable)?
@@ -755,6 +761,9 @@ impl DesktopPlatform for MochiOsPlatform {
     ) -> Result<bool, PlatformError> {
         #[cfg(target_os = "mochios")]
         {
+            if !self.shell_presented {
+                return Ok(false);
+            }
             self.decoration_manager
                 .as_ref()
                 .ok_or(PlatformError::ServiceUnavailable)?
@@ -984,6 +993,13 @@ impl DesktopPlatform for MochiOsPlatform {
     }
 
     fn refresh(&mut self) -> Result<bool, PlatformError> {
+        // The initial shell uses local state. Connecting to the compositor or
+        // polling session services here can block the frame that makes it ready.
+        #[cfg(target_os = "mochios")]
+        if !self.shell_presented {
+            return Ok(false);
+        }
+
         // TODO
         // time.service
         // notification.service
