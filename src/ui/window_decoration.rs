@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use crate::window::{WindowControl, WindowInteraction};
 use viewkit::{
     prelude::*,
+    theme::ControlVisualState,
     view::{Constraints, MeasureContext, PaintContext},
 };
 
@@ -70,80 +71,33 @@ impl WindowDecoration {
         surface: Color,
         context: &mut PaintContext<'_>,
     ) {
-        let material = context.theme.design_system == DesignSystem::Material3Expressive;
-        let prominent = context.theme.prominent_window_controls;
-        let shell = context.theme.shell;
-        let mut foreground = if active || hovered {
-            shell.control
-        } else {
-            shell.inactive_control
-        };
-        if prominent {
-            foreground = surface.readable_foreground();
-        }
-        let background = if material {
-            if foreground.contrast_ratio(surface) < 4.5 {
-                foreground = surface.readable_foreground();
-            }
-            if pressed && control == WindowControl::Close {
-                let danger = context.theme.button.danger.pressed;
-                foreground = danger.foreground;
-                danger.background
-            } else if pressed {
-                foreground.with_alpha(26)
-            } else if hovered {
-                foreground.with_alpha(20)
-            } else {
-                Color::TRANSPARENT
-            }
-        } else if control == WindowControl::Close && hovered {
-            let color = if pressed { shell.close_pressed } else { shell.close_hover };
-            foreground = color.readable_foreground();
-            color
-        } else if pressed && hovered {
-            shell.title_bar_border
+        let state = if pressed {
+            ControlVisualState::Pressed
         } else if hovered {
-            shell.control_hover
+            ControlVisualState::Hovered
         } else {
-            Color::TRANSPARENT
+            ControlVisualState::Rest
         };
-        let background = if prominent && !(pressed && control == WindowControl::Close) {
-            foreground.with_alpha(if pressed { 80 } else if hovered { 60 } else { 32 })
-        } else {
-            background
-        };
-        let border = if prominent || context.theme.show_button_boundaries {
-            let stroke = Color::TRANSPARENT.contrasting_outline_on(surface);
-            let button_surface = background.over(surface);
-            if foreground.contrast_ratio(button_surface) < 4.5 {
-                foreground = button_surface.readable_foreground();
-            }
-            let width = if context.theme.show_button_boundaries { 2.0 } else { 1.0 };
-            BorderStyle::custom(stroke, width)
-        } else {
-            BorderStyle::None
-        };
-        let face = if material {
-            Rect::new(
-                bounds.origin.x + 2.0,
-                bounds.origin.y + 2.0,
-                bounds.size.width - 4.0,
-                bounds.size.height - 4.0,
-            )
-        } else {
-            bounds
-        };
+        let style = context.theme.window_control_style(
+            surface, active, state, control == WindowControl::Close,
+        );
+        let border = style.outline.map_or(BorderStyle::None, |(color, width)| {
+            BorderStyle::custom(color, width)
+        });
+        let inset = style.face_inset;
+        let face = Rect::new(
+            bounds.origin.x + inset,
+            bounds.origin.y + inset,
+            bounds.size.width - 2.0 * inset,
+            bounds.size.height - 2.0 * inset,
+        );
         Rectangle::new()
-            .color(RectangleColor::Custom(background))
+            .color(RectangleColor::Custom(style.background))
             .border(border)
-            .radius(if material && pressed {
-                CornerRadius::Small
-            } else {
-                CornerRadius::Full
-            })
+            .radius(style.radius)
             .paint(face, context);
 
-        let icon_size = if prominent {
+        let icon_size = if context.theme.prominent_window_controls {
             24.0
         } else {
             metrics::CONTROL_ICON_SIZE as f32
@@ -156,7 +110,7 @@ impl WindowDecoration {
         );
 
         Svg::new(control_svg(control).clone())
-            .tint(foreground)
+            .tint(style.foreground)
             .paint(icon_bounds, context);
     }
 }
@@ -167,50 +121,32 @@ impl View for WindowDecoration {
     }
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        let material = context.theme.design_system == DesignSystem::Material3Expressive;
-        let shell = context.theme.shell;
-        let surface = self.background.unwrap_or(if material && !self.active {
-            shell.window_background
-        } else {
-            shell.title_bar_background
-        });
+        let caption = context.theme.window_caption_style(self.active, self.controls_only);
+        let surface = self.background.unwrap_or(caption.background);
         Rectangle::new()
             .color(RectangleColor::Custom(surface))
             .radius(CornerRadius::None)
             .paint(bounds, context);
 
-        if self.separator && (!material || self.controls_only) {
+        if self.separator && let Some(separator) = caption.separator {
             let border_bounds = Rect::new(
                 bounds.origin.x,
                 bounds.origin.y + bounds.size.height - 1.0,
                 bounds.size.width,
                 1.0,
             );
-            let separator = if material {
-                shell.control.with_alpha(26)
-            } else {
-                shell.title_bar_border
-            };
             Rectangle::new()
                 .color(RectangleColor::Custom(separator))
                 .paint(border_bounds, context);
         }
 
         if !self.controls_only {
-            let title_role = if material {
-                TextRole::TitleSmall
-            } else {
-                TextRole::Label
-            };
+            let title_role = caption.title_role;
             let title = Text::styled(self.title.clone(), title_role)
                 .weight(context.typography.style(title_role).weight.0)
                 .center_visible_ink(true)
-                .single_line(material)
-                .color(if self.active {
-                    context.theme.shell.primary_text
-                } else {
-                    context.theme.shell.inactive_title
-                });
+                .single_line(caption.single_line)
+                .color(caption.foreground);
             let measured = title.measure(
                 Constraints::loose(Size::new(f32::INFINITY, TITLE_BAR_HEIGHT)),
                 &mut MeasureContext {
@@ -220,7 +156,7 @@ impl View for WindowDecoration {
                 },
             );
             let (title_bounds, centered) = title_bounds(bounds, measured.width, context.theme.spacing.medium);
-            if material {
+            if caption.single_line {
                 context.display_list.push(viewkit::draw_command::DrawCommand::PushClip { rect: title_bounds });
             }
             title
@@ -230,7 +166,7 @@ impl View for WindowDecoration {
                     TextAlignment::Start
                 })
                 .paint(title_bounds, context);
-            if material {
+            if caption.single_line {
                 context.display_list.push(viewkit::draw_command::DrawCommand::PopClip);
             }
         }

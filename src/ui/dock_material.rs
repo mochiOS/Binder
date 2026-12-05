@@ -1,6 +1,6 @@
 //! The Dock adapts the selected theme's surface to the current wallpaper.
 
-use viewkit::theme::{Color, DesignSystem, ShadowSet, Theme};
+use viewkit::theme::{Color, ShadowSet, Theme};
 use viewkit::geometry::Rect;
 
 pub(super) fn enclosing_radius(outer: Rect, icon: Rect) -> f32 {
@@ -28,14 +28,9 @@ pub(super) struct DockMaterial {
 
 impl DockMaterial {
     /// Uses the selected appearance and adjusts edge and indicator contrast
-    /// against the resulting surface. Omochi derives its glass from the wallpaper.
+    /// against the resulting surface.
     pub(super) fn for_backdrop(background: Color, theme: &Theme) -> Self {
-        let mut material = if theme.design_system == DesignSystem::Omochi {
-            let foreground = background.readable_foreground();
-            Self::for_theme(&theme.design_system.theme(foreground == Color::WHITE))
-        } else {
-            Self::for_theme(theme)
-        };
+        let mut material = Self::for_theme(&theme.dock_theme_for_backdrop(background));
         material.background = material.background.with_alpha(material.background.alpha.min(204));
         let surface = material.background.over(background);
         // A low-contrast wallpaper needs only an edge adjustment, not a new
