@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use appcore::localization::Language;
 use crate::dock_preferences::DockPreferences;
 use crate::platform::{AppInfo, DesktopPlatform};
 use crate::window::DesktopWindows;
@@ -110,6 +111,7 @@ pub(super) enum PendingActivationStep {
 
 pub(crate) struct AppLibraryLayer<C> {
     content: C,
+    language: Language,
     platform: Rc<RefCell<dyn DesktopPlatform>>,
     windows: State<DesktopWindows>,
     apps: State<Vec<AppInfo>>,
@@ -141,6 +143,7 @@ where
 {
     pub(crate) fn new(
         content: C,
+        language: Language,
         platform: Rc<RefCell<dyn DesktopPlatform>>,
         windows: State<DesktopWindows>,
         apps: State<Vec<AppInfo>>,
@@ -161,6 +164,7 @@ where
         let unpin_action = Rc::clone(&menu_action);
         Self {
             content,
+            language,
             platform,
             windows,
             apps,
@@ -180,17 +184,17 @@ where
             menu_position: Cell::new(None),
             menu_action,
             pin_menu: Menu::new()
-                .item(MenuItem::new("Open").on_select(move || {
+                .item(MenuItem::new(language.text("Open", "開く")).on_select(move || {
                     open_action.set(Some(MenuAction::Open));
                 }))
-                .item(MenuItem::new("Pin to Dock").on_select(move || {
+                .item(MenuItem::new(language.text("Pin to Dock", "Dockに固定")).on_select(move || {
                     pin_action.set(Some(MenuAction::Pin));
                 })),
             unpin_menu: Menu::new()
-                .item(MenuItem::new("Open").on_select(move || {
+                .item(MenuItem::new(language.text("Open", "開く")).on_select(move || {
                     open_unpin_action.set(Some(MenuAction::Open));
                 }))
-                .item(MenuItem::new("Unpin from Dock").on_select(move || {
+                .item(MenuItem::new(language.text("Unpin from Dock", "Dockの固定を解除")).on_select(move || {
                     unpin_action.set(Some(MenuAction::Unpin));
                 })),
             icon_cache: super::app_icon::AppIcons::default(),
@@ -501,7 +505,7 @@ where
         );
         Surface::floating()
             .paint(panel, context);
-        Text::styled("Applications", TextRole::TitleSmall).paint(
+        Text::styled(self.language.text("Applications", "アプリケーション"), TextRole::TitleSmall).paint(
             Rect::new(panel.origin.x + 34.0, panel.origin.y + 24.0, 300.0, 36.0),
             context,
         );
@@ -517,7 +521,7 @@ where
         let line_height = context.typography.label.line_height.min(search.size.height);
         Text::styled(
             if placeholder {
-                String::from("Search applications")
+                self.language.text("Search applications", "アプリケーションを検索").into()
             } else {
                 query
             },
@@ -606,7 +610,7 @@ where
             .display_list
             .push(viewkit::draw_command::DrawCommand::PopClip);
         if filtered.is_empty() {
-            Text::styled("No applications found", TextRole::Body)
+            Text::styled(self.language.text("No applications found", "アプリケーションが見つかりません"), TextRole::Body)
                 .alignment(TextAlignment::Center)
                 .color(context.theme.shell.tertiary_text)
                 .paint(
@@ -937,9 +941,10 @@ mod tests {
             panic!("input tests cannot perform system actions")
         }
     }
-    fn input_layer(open: bool) -> AppLibraryLayer<Rectangle> {
+    fn input_layer(open: bool, language: Language) -> AppLibraryLayer<Rectangle> {
         AppLibraryLayer::new(
             Rectangle::new(),
+            language,
             Rc::new(RefCell::new(InputPlatform)),
             State::new(DesktopWindows::default()),
             State::new(Vec::new()),
@@ -951,9 +956,40 @@ mod tests {
         )
     }
     #[test]
+    fn app_library_paints_localized_search_and_application_commands() {
+        use viewkit::{draw_command::{DisplayList, DrawCommand}, typography::TextMeasurer};
+
+        for (language, body, menus) in [
+            (Language::English, ["Applications", "Search applications", "No applications found"],
+             ["Open", "Pin to Dock", "Unpin from Dock"]),
+            (Language::Japanese, ["アプリケーション", "アプリケーションを検索", "アプリケーションが見つかりません"],
+             ["開く", "Dockに固定", "Dockの固定を解除"]),
+        ] {
+            let layer = input_layer(true, language);
+            for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                let mut text = TextMeasurer::new();
+                let mut list = DisplayList::new();
+                let bounds = Rect::new(0., 0., 1280., 800.);
+                let mut paint = PaintContext::new(&mut list, &theme, &theme.typography, &mut text);
+                layer.paint(bounds, &mut paint);
+                let menu = Rect::new(0., 0., 190., 80.);
+                layer.pin_menu.paint(menu, &mut paint);
+                layer.unpin_menu.paint(menu, &mut paint);
+                let labels: Vec<_> = list.commands().iter().filter_map(|draw| match draw {
+                    DrawCommand::DrawText { command } => Some(command.text.as_str()),
+                    _ => None,
+                }).collect();
+                for expected in body.into_iter().chain(menus) {
+                    assert!(labels.contains(&expected), "missing {expected} in {labels:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn modal_library_claims_the_backdrop_only_while_open() {
         use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
-        let layer = input_layer(true);
+        let layer = input_layer(true, Language::English);
         let bounds = Rect::new(0., 0., 1280., 800.);
         let theme = Theme::LIGHT;
         let mut text = TextMeasurer::new();
@@ -989,7 +1025,7 @@ mod tests {
             ViewEvent::KeyboardCaptureDenied,
             ViewEvent::FocusChanged { focused: false },
         ] {
-            let layer = input_layer(true);
+            let layer = input_layer(true, Language::English);
             let mut context = EventContext::new(&theme, &theme.typography, &mut text);
             layer.handle_event(bounds, &event, &mut context);
             assert!(!layer.open.get(), "panel remained open after {event:?}");

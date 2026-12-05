@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{desktop_metrics as metrics, dock_material::{DockMaterial, enclosing_radius}};
+use appcore::localization::Language;
 use crate::dock_preferences::DockPreferences;
 use crate::platform::{AppInfo, DesktopPlatform};
 
@@ -102,6 +103,7 @@ impl DockVisibility {
 
 pub(crate) struct DockLayer<C> {
     content: C,
+    language: Language,
     platform: Rc<RefCell<dyn DesktopPlatform>>,
     windows: State<DesktopWindows>,
     apps: State<Vec<AppInfo>>,
@@ -134,6 +136,7 @@ where
 {
     pub(crate) fn new(
         content: C,
+        language: Language,
         platform: Rc<RefCell<dyn DesktopPlatform>>,
         windows: State<DesktopWindows>,
         apps: State<Vec<AppInfo>>,
@@ -160,6 +163,7 @@ where
 
         Self {
             content,
+            language,
             platform,
             windows,
             apps,
@@ -177,17 +181,17 @@ where
             backdrop: Cell::new(None),
             native_overlap_cache: Cell::new(None),
             pin_menu: Menu::new()
-                .item(MenuItem::new("Open").on_select(move || {
+                .item(MenuItem::new(language.text("Open", "開く")).on_select(move || {
                     open_action.set(Some(DockMenuAction::Open));
                 }))
-                .item(MenuItem::new("Pin to Dock").on_select(move || {
+                .item(MenuItem::new(language.text("Pin to Dock", "Dockに固定")).on_select(move || {
                     pin_action.set(Some(DockMenuAction::Pin));
                 })),
             unpin_menu: Menu::new()
-                .item(MenuItem::new("Open").on_select(move || {
+                .item(MenuItem::new(language.text("Open", "開く")).on_select(move || {
                     open_unpin_action.set(Some(DockMenuAction::Open));
                 }))
-                .item(MenuItem::new("Unpin from Dock").on_select(move || {
+                .item(MenuItem::new(language.text("Unpin from Dock", "Dockの固定を解除")).on_select(move || {
                     unpin_action.set(Some(DockMenuAction::Unpin));
                 })),
             menu_index: Rc::new(Cell::new(None)),
@@ -233,7 +237,7 @@ where
             &self.preferences.get(),
             &self.running_apps.get(),
         );
-        visible.push(app_library_item());
+        visible.push(app_library_item(self.language));
         visible
     }
 
@@ -1240,10 +1244,10 @@ pub(super) fn ordered_applications(
     visible
 }
 
-fn app_library_item() -> AppInfo {
+fn app_library_item(language: Language) -> AppInfo {
     AppInfo {
         root: PathBuf::new(),
-        name: String::from("App Library"),
+        name: language.text("App Library", "アプリケーション").into(),
         bundle_id: String::from(APP_LIBRARY_BUNDLE_ID),
         version: String::new(),
         developer: String::new(),
@@ -1290,12 +1294,12 @@ mod visibility_tests {
         }
     }
 
-    #[test]
-    fn native_window_occludes_dock_without_a_binder_window() {
+    fn dock_layer(language: Language) -> DockLayer<Rectangle> {
         let platform: Rc<RefCell<dyn DesktopPlatform>> =
             Rc::new(RefCell::new(NativeWindowPlatform));
-        let layer = DockLayer::new(
+        DockLayer::new(
             Rectangle::new(),
+            language,
             platform,
             State::new(DesktopWindows::default()),
             State::new(Vec::new()),
@@ -1309,7 +1313,37 @@ mod visibility_tests {
             State::new(false),
             Rc::new(Cell::new(None)),
             Rc::new(RefCell::new(HashMap::new())),
-        );
+        )
+    }
+
+    #[test]
+    fn dock_commands_and_library_name_follow_the_interface_language() {
+        use viewkit::{draw_command::{DisplayList, DrawCommand}, typography::TextMeasurer};
+
+        for (language, name, commands) in [
+            (Language::English, "App Library", ["Open", "Pin to Dock", "Unpin from Dock"]),
+            (Language::Japanese, "アプリケーション", ["開く", "Dockに固定", "Dockの固定を解除"]),
+        ] {
+            let dock = dock_layer(language);
+            assert_eq!(dock.dock_apps().last().unwrap().name, name);
+            for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                let mut text = TextMeasurer::new();
+                let mut list = DisplayList::new();
+                let bounds = Rect::new(0., 0., 190., 80.);
+                let mut paint = PaintContext::new(&mut list, &theme, &theme.typography, &mut text);
+                dock.pin_menu.paint(bounds, &mut paint);
+                dock.unpin_menu.paint(bounds, &mut paint);
+                for label in commands {
+                    assert!(list.commands().iter().any(|draw| matches!(draw,
+                        DrawCommand::DrawText { command } if command.text == label)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_window_occludes_dock_without_a_binder_window() {
+        let layer = dock_layer(Language::English);
         assert!(layer.overlaps_window(Rect::new(490.0, 705.0, 300.0, DOCK_HEIGHT)));
         let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
         assert!(layer.update_edge_hover(screen, Some(Point::new(640.0, 798.0))));

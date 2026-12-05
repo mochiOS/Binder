@@ -140,8 +140,11 @@ pub(crate) fn view(
         notification_center_open.clone(),
     );
 
+    let language = system_bar.with(|state| state.interface_language)
+        .unwrap_or(appcore::localization::Language::English);
     let docked_desktop = dock::DockLayer::new(
         windowed_desktop,
+        language,
         Rc::clone(&platform),
         windows.clone(),
         apps.clone(),
@@ -168,6 +171,7 @@ pub(crate) fn view(
     );
     let root = super::app_library::AppLibraryLayer::new(
         notified_desktop,
+        language,
         Rc::clone(&platform),
         windows.clone(),
         apps.clone(),
@@ -199,8 +203,6 @@ pub(crate) fn view(
         apps.clone(),
         Rc::clone(&fast_poll_until),
     );
-    let language = system_bar.with(|state| state.interface_language)
-        .unwrap_or(appcore::localization::Language::English);
     let os_menu = super::menu::view(
         Rc::clone(&platform),
         menu_open.clone(),
