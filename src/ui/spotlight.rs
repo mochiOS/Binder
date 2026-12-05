@@ -218,12 +218,9 @@ impl<C: View> SpotlightLayer<C> {
 
     fn results(&self) -> Vec<SearchResult> {
         let state = self.state.borrow();
-        build_results(
-            &state.search.value(),
-            &self.apps.get(),
-            state.file_index.files(),
-            self.language,
-        )
+        self.apps.with(|apps| {
+            build_results(&state.search.value(), apps, state.file_index.files(), self.language)
+        })
     }
 
     fn search_field(&self) -> TextField {
@@ -235,12 +232,7 @@ impl<C: View> SpotlightLayer<C> {
             .leading_symbol(SymbolName::Search)
     }
 
-    fn result_layout(
-        &self,
-        bounds: Rect,
-        results: &[SearchResult],
-        context: &mut MeasureContext<'_>,
-    ) -> SpotlightLayout {
+    fn search_geometry(bounds: Rect, context: &MeasureContext<'_>) -> (Rect, Rect) {
         let theme = context.theme;
         let outside_margin = theme.spacing.extra_large;
         let width = theme.layout.content_max_width
@@ -257,6 +249,24 @@ impl<C: View> SpotlightLayer<C> {
         let search_height = (theme.layout.large_control_height + search_growth)
             .min((available_height - inset * 2.0).max(0.0));
         let search = Rect::new(row_x, panel_y + inset, row_width, search_height);
+        (Rect::new(panel_x, panel_y, width, available_height), search)
+    }
+
+    fn result_layout(
+        &self,
+        bounds: Rect,
+        results: &[SearchResult],
+        context: &mut MeasureContext<'_>,
+    ) -> SpotlightLayout {
+        let (panel, search) = Self::search_geometry(bounds, context);
+        let theme = context.theme;
+        let inset = theme.card.compact_padding;
+        let panel_x = panel.origin.x;
+        let panel_y = panel.origin.y;
+        let width = panel.size.width;
+        let available_height = panel.size.height;
+        let row_x = search.origin.x;
+        let row_width = search.size.width;
         let rows_top = search.origin.y + search.size.height + theme.spacing.small;
         let rows_available = (panel_y + available_height - inset - rows_top).max(0.0);
         let text_x = row_x + theme.list.row_padding + theme.layout.list_leading_size + theme.spacing.medium;
@@ -307,6 +317,112 @@ impl<C: View> SpotlightLayer<C> {
         }
         let panel_height = (rows_bottom + inset - panel_y).min(available_height);
         SpotlightLayout { panel: Rect::new(panel_x, panel_y, width, panel_height), search, viewport, rows }
+    }
+
+    fn update_search(&self, search: Rect, event: &ViewEvent, context: &mut EventContext<'_>) {
+        let interaction = self.state.borrow().search.clone();
+        let previous = interaction.value();
+        let _ = self.search_field().handle_event(search, event, context);
+        if interaction.value() != previous {
+            let mut state = self.state.borrow_mut();
+            state.selected = 0;
+            state.first_visible = 0;
+            self.hovered.set(None);
+            state.pressed_result = None;
+            context.request_redraw();
+        }
+    }
+
+    fn move_selection(&self, direction: isize, context: &mut EventContext<'_>) {
+        let last = self.results().len().saturating_sub(1);
+        let mut state = self.state.borrow_mut();
+        state.selected = state.selected.min(last).saturating_add_signed(direction).min(last);
+        context.request_redraw();
+    }
+
+    fn activate_selected(&self, context: &mut EventContext<'_>) {
+        let results = self.results();
+        let selected = self.state.borrow().selected.min(results.len().saturating_sub(1));
+        if let Some(result) = results.into_iter().nth(selected) {
+            self.activate(result, context);
+        }
+    }
+
+    fn handle_pointer(&self, bounds: Rect, event: &ViewEvent, context: &mut EventContext<'_>) {
+        let results = self.results();
+        let layout = self.result_layout(bounds, &results, &mut context.measure_context());
+        let panel = layout.panel;
+        let search = layout.search;
+        let mut forward_to_search = false;
+        match event {
+            ViewEvent::Scroll { position, delta_y, .. }
+                if layout.viewport.contains(*position) && delta_y.abs() >= 1.0 =>
+            {
+                let mut state = self.state.borrow_mut();
+                state.selected = if *delta_y < 0.0 {
+                    state.selected.saturating_sub(1)
+                } else {
+                    (state.selected + 1).min(results.len().saturating_sub(1))
+                };
+                self.hovered.set(None);
+                state.pressed_result = None;
+            }
+            ViewEvent::PointerMoved { position } => {
+                self.hovered
+                    .set(layout.hit(*position));
+                context.set_cursor(if self.hovered.get().is_some() {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                });
+                forward_to_search = search.contains(*position);
+            }
+            ViewEvent::PointerPressed {
+                position,
+                button: PointerButton::Primary,
+            } => {
+                self.state.borrow_mut().pressed_result = None;
+                if !panel.contains_rounded(
+                    Theme::current().card.radius.resolve(
+                        &Theme::current().radius,
+                        panel.size.width,
+                        panel.size.height,
+                    ),
+                    *position,
+                ) {
+                    self.close(context);
+                } else if search.contains(*position) {
+                    forward_to_search = true;
+                } else {
+                    if let Some(index) = layout.hit(*position) {
+                        let mut state = self.state.borrow_mut();
+                        state.selected = index;
+                        state.pressed_result = Some(results[index].clone());
+                    }
+                }
+            }
+            ViewEvent::PointerReleased {
+                position,
+                button: PointerButton::Primary,
+            } => {
+                if search.contains(*position) {
+                    forward_to_search = true;
+                }
+                let pressed = self.state.borrow_mut().pressed_result.take();
+                let released = layout.hit(*position).and_then(|index| results.get(index));
+                if let Some(result) = pressed
+                    && released == Some(&result)
+                {
+                    self.activate(result, context);
+                    return;
+                }
+            }
+            _ => {}
+        }
+        if forward_to_search {
+            self.update_search(search, event, context);
+        }
+        context.request_redraw();
     }
 
     fn paint_result_icon(
@@ -485,121 +601,21 @@ impl<C: View> View for SpotlightLayer<C> {
             return self.content.handle_event(bounds, event, context);
         }
 
-        let results = self.results();
-        let layout = self.result_layout(bounds, &results, &mut context.measure_context());
-        let panel = layout.panel;
-        let search = layout.search;
-        let mut forward_to_search = false;
         match event {
-            ViewEvent::KeyPressed {
-                key: Key::Escape, ..
-            } => self.close(context),
-            ViewEvent::KeyPressed {
-                key: Key::ArrowUp, ..
-            } => {
-                let mut state = self.state.borrow_mut();
-                state.selected = state.selected.saturating_sub(1);
+            ViewEvent::KeyPressed { key: Key::Escape, .. } => {
+                self.close(context);
+                context.request_redraw();
             }
-            ViewEvent::KeyPressed {
-                key: Key::ArrowDown,
-                ..
-            } => {
-                let mut state = self.state.borrow_mut();
-                state.selected = (state.selected + 1).min(results.len().saturating_sub(1));
-            }
-            ViewEvent::KeyPressed {
-                key: Key::Enter, ..
-            } => {
-                let selected = self
-                    .state
-                    .borrow()
-                    .selected
-                    .min(results.len().saturating_sub(1));
-                if let Some(result) = results.get(selected).cloned() {
-                    self.activate(result, context);
-                    return EventResult::Consumed;
-                }
-            }
-            ViewEvent::TextInput { text } if text.contains(['\r', '\n']) => {
-                let selected = self
-                    .state
-                    .borrow()
-                    .selected
-                    .min(results.len().saturating_sub(1));
-                if let Some(result) = results.get(selected).cloned() {
-                    self.activate(result, context);
-                    return EventResult::Consumed;
-                }
-            }
+            ViewEvent::KeyPressed { key: Key::ArrowUp, .. } => self.move_selection(-1, context),
+            ViewEvent::KeyPressed { key: Key::ArrowDown, .. } => self.move_selection(1, context),
+            ViewEvent::KeyPressed { key: Key::Enter, .. } => self.activate_selected(context),
+            ViewEvent::TextInput { text } if text.contains(['\r', '\n']) => self.activate_selected(context),
             ViewEvent::TextInput { text } => {
-                let mut state = self.state.borrow_mut();
-                if state.ignore_next_space && text == " " {
-                    state.ignore_next_space = false;
-                    return EventResult::Consumed;
-                }
-                state.ignore_next_space = false;
-                forward_to_search = true;
-            }
-            ViewEvent::Scroll { position, delta_y, .. }
-                if layout.viewport.contains(*position) && delta_y.abs() >= 1.0 =>
-            {
-                let mut state = self.state.borrow_mut();
-                state.selected = if *delta_y < 0.0 {
-                    state.selected.saturating_sub(1)
-                } else {
-                    (state.selected + 1).min(results.len().saturating_sub(1))
-                };
-                self.hovered.set(None);
-                state.pressed_result = None;
-            }
-            ViewEvent::PointerMoved { position } => {
-                self.hovered
-                    .set(layout.hit(*position));
-                context.set_cursor(if self.hovered.get().is_some() {
-                    CursorIcon::Pointer
-                } else {
-                    CursorIcon::Default
-                });
-                forward_to_search = search.contains(*position);
-            }
-            ViewEvent::PointerPressed {
-                position,
-                button: PointerButton::Primary,
-            } => {
-                self.state.borrow_mut().pressed_result = None;
-                if !panel.contains_rounded(
-                    Theme::current().card.radius.resolve(
-                        &Theme::current().radius,
-                        panel.size.width,
-                        panel.size.height,
-                    ),
-                    *position,
-                ) {
-                    self.close(context);
-                } else if search.contains(*position) {
-                    forward_to_search = true;
-                } else {
-                    if let Some(index) = layout.hit(*position) {
-                        let mut state = self.state.borrow_mut();
-                        state.selected = index;
-                        state.pressed_result = Some(results[index].clone());
-                    }
-                }
-            }
-            ViewEvent::PointerReleased {
-                position,
-                button: PointerButton::Primary,
-            } => {
-                if search.contains(*position) {
-                    forward_to_search = true;
-                }
-                let pressed = self.state.borrow_mut().pressed_result.take();
-                let released = layout.hit(*position).and_then(|index| results.get(index));
-                if let Some(result) = pressed
-                    && released == Some(&result)
-                {
-                    self.activate(result, context);
-                    return EventResult::Consumed;
+                let ignore_space = self.state.borrow_mut().ignore_next_space;
+                self.state.borrow_mut().ignore_next_space = false;
+                if !ignore_space || text != " " {
+                    let (_, search) = Self::search_geometry(bounds, &context.measure_context());
+                    self.update_search(search, event, context);
                 }
             }
             ViewEvent::Backspace
@@ -612,22 +628,18 @@ impl<C: View> View for SpotlightLayer<C> {
             | ViewEvent::SelectRight
             | ViewEvent::SelectHome
             | ViewEvent::SelectEnd
-            | ViewEvent::SelectAll => forward_to_search = true,
+            | ViewEvent::SelectAll => {
+                let (_, search) = Self::search_geometry(bounds, &context.measure_context());
+                self.update_search(search, event, context);
+            }
+            ViewEvent::Scroll { .. }
+            | ViewEvent::PointerMoved { .. }
+            | ViewEvent::PointerPressed { button: PointerButton::Primary, .. }
+            | ViewEvent::PointerReleased { button: PointerButton::Primary, .. } => {
+                self.handle_pointer(bounds, event, context);
+            }
             _ => {}
         }
-        if forward_to_search {
-            let interaction = self.state.borrow().search.clone();
-            let previous = interaction.value();
-            let _ = self.search_field().handle_event(search, event, context);
-            if interaction.value() != previous {
-                let mut state = self.state.borrow_mut();
-                state.selected = 0;
-                state.first_visible = 0;
-                self.hovered.set(None);
-                state.pressed_result = None;
-            }
-        }
-        context.request_redraw();
         EventResult::Consumed
     }
 }
@@ -642,24 +654,18 @@ fn build_results(
     let mut results = Vec::new();
     let mut matching_apps = apps
         .iter()
-        .filter(|app| {
-            normalized.is_empty()
-                || app.name.to_lowercase().contains(&normalized)
-                || app.bundle_id.to_lowercase().contains(&normalized)
+        .filter_map(|app| {
+            let name = app.name.to_lowercase();
+            (name.contains(&normalized) || app.bundle_id.to_lowercase().contains(&normalized))
+                .then_some((!name.starts_with(&normalized), app))
         })
-        .cloned()
         .collect::<Vec<_>>();
-    matching_apps.sort_by_key(|app| {
-        (
-            !app.name.to_lowercase().starts_with(&normalized),
-            app.name.clone(),
-        )
-    });
-    results.extend(matching_apps.into_iter().map(|app| SearchResult {
+    matching_apps.sort_by_key(|(not_prefix, app)| (*not_prefix, app.name.as_str()));
+    results.extend(matching_apps.into_iter().take(MAX_RESULTS).map(|(_, app)| SearchResult {
         title: app.name.clone(),
         subtitle: language.text("Application", "アプリケーション").into(),
         symbol: SymbolName::Grid,
-        action: SearchAction::Application(app),
+        action: SearchAction::Application(app.clone()),
     }));
 
     if !normalized.is_empty() {
@@ -687,7 +693,8 @@ fn build_results(
                 });
             }
         }
-        if normalized.chars().count() >= 2 {
+        if results.len() < MAX_RESULTS && normalized.chars().take(2).count() == 2 {
+            let file_slots = (MAX_RESULTS - results.len()).min(4);
             results.extend(
                 files
                     .iter()
@@ -696,7 +703,7 @@ fn build_results(
                             .and_then(|name| name.to_str())
                             .is_some_and(|name| name.to_lowercase().contains(&normalized))
                     })
-                    .take(4)
+                    .take(file_slots)
                     .map(|path| SearchResult {
                         title: path
                             .file_name()
@@ -1026,6 +1033,46 @@ mod tests {
             assert!(!state.borrow().open);
             assert!(state.borrow().search.value().is_empty());
         }
+    }
+
+    #[test]
+    fn editing_the_search_does_not_read_the_application_catalog() {
+        let state = Rc::new(RefCell::new(SpotlightState {
+            file_index: FileIndex::Ready(Vec::new()),
+            ..SpotlightState::default()
+        }));
+        let catalog = State::new(Vec::new());
+        let layer = SpotlightLayer::new(
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)), catalog.clone(),
+            Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default())),
+            State::new(false), State::new(false), State::new(false), State::new(false),
+        );
+        let theme = Theme::DARK;
+        let mut text = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        layer.open(&mut context);
+
+        // A catalog update holds an exclusive borrow. Editing the search must
+        // neither read the catalog nor lay out its candidates during input.
+        catalog.update(|_| {
+            for ch in "org.mochios.mailz".chars() {
+                let key = Key::Character(ch);
+                let modifiers = KeyModifiers::default();
+                for event in [
+                    ViewEvent::KeyPressed { key, modifiers },
+                    ViewEvent::TextInput { text: ch.to_string() },
+                    ViewEvent::KeyReleased { key, modifiers },
+                ] {
+                    layer.handle_event(bounds, &event, &mut context);
+                }
+            }
+            layer.handle_event(bounds, &ViewEvent::Backspace, &mut context);
+            assert_eq!(state.borrow().search.value(), "org.mochios.mail");
+            layer.handle_event(bounds, &ViewEvent::SelectAll, &mut context);
+            layer.handle_event(bounds, &ViewEvent::TextInput { text: "かな".into() }, &mut context);
+            assert_eq!(state.borrow().search.value(), "かな");
+        });
     }
 
     #[test]
