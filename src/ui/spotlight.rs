@@ -218,7 +218,12 @@ impl<C: View> SpotlightLayer<C> {
 
     fn results(&self) -> Vec<SearchResult> {
         let state = self.state.borrow();
-        build_results(&state.search.value(), &self.apps.get(), state.file_index.files())
+        build_results(
+            &state.search.value(),
+            &self.apps.get(),
+            state.file_index.files(),
+            self.language,
+        )
     }
 
     fn search_field(&self) -> TextField {
@@ -627,53 +632,58 @@ impl<C: View> View for SpotlightLayer<C> {
     }
 }
 
-fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<SearchResult> {
-    let normalized = query.trim().to_ascii_lowercase();
+fn build_results(
+    query: &str,
+    apps: &[AppInfo],
+    files: &[PathBuf],
+    language: Language,
+) -> Vec<SearchResult> {
+    let normalized = query.trim().to_lowercase();
     let mut results = Vec::new();
     let mut matching_apps = apps
         .iter()
         .filter(|app| {
             normalized.is_empty()
-                || app.name.to_ascii_lowercase().contains(&normalized)
-                || app.bundle_id.to_ascii_lowercase().contains(&normalized)
+                || app.name.to_lowercase().contains(&normalized)
+                || app.bundle_id.to_lowercase().contains(&normalized)
         })
         .cloned()
         .collect::<Vec<_>>();
     matching_apps.sort_by_key(|app| {
         (
-            !app.name.to_ascii_lowercase().starts_with(&normalized),
+            !app.name.to_lowercase().starts_with(&normalized),
             app.name.clone(),
         )
     });
     results.extend(matching_apps.into_iter().map(|app| SearchResult {
         title: app.name.clone(),
-        subtitle: String::from("Application"),
+        subtitle: language.text("Application", "アプリケーション").into(),
         symbol: SymbolName::Grid,
         action: SearchAction::Application(app),
     }));
 
     if !normalized.is_empty() {
-        for (title, keywords) in SETTINGS_ITEMS {
-            if title.to_ascii_lowercase().contains(&normalized)
-                || keywords.iter().any(|keyword| keyword.contains(&normalized))
-            {
+        for &(names, keywords) in SETTINGS_ITEMS {
+            if matches_names(&normalized, names, keywords) {
                 results.push(SearchResult {
-                    title: (*title).to_string(),
-                    subtitle: String::from("Settings"),
+                    title: language.text(names.0, names.1).into(),
+                    subtitle: language.text("Open Settings", "設定を開く").into(),
                     symbol: SymbolName::Settings,
                     action: SearchAction::Settings,
                 });
             }
         }
-        for (title, keywords, symbol, action) in SYSTEM_ACTIONS {
-            if title.to_ascii_lowercase().contains(&normalized)
-                || keywords.iter().any(|keyword| keyword.contains(&normalized))
-            {
+        for &(keywords, symbol, action) in SYSTEM_ACTIONS {
+            let names = (
+                super::menu::system_action_label(action, Language::English),
+                super::menu::system_action_label(action, Language::Japanese),
+            );
+            if matches_names(&normalized, names, keywords) {
                 results.push(SearchResult {
-                    title: (*title).to_string(),
-                    subtitle: String::from("System Action"),
-                    symbol: *symbol,
-                    action: SearchAction::System(*action),
+                    title: language.text(names.0, names.1).into(),
+                    subtitle: language.text("System Action", "システム操作").into(),
+                    symbol,
+                    action: SearchAction::System(action),
                 });
             }
         }
@@ -684,7 +694,7 @@ fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<Search
                     .filter(|path| {
                         path.file_name()
                             .and_then(|name| name.to_str())
-                            .is_some_and(|name| name.to_ascii_lowercase().contains(&normalized))
+                            .is_some_and(|name| name.to_lowercase().contains(&normalized))
                     })
                     .take(4)
                     .map(|path| SearchResult {
@@ -704,7 +714,7 @@ fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<Search
                 0,
                 SearchResult {
                     title: format_number(value),
-                    subtitle: format!("Calculation · {query}"),
+                    subtitle: format!("{} · {query}", language.text("Calculation", "計算")),
                     symbol: SymbolName::Info,
                     action: SearchAction::Calculation(format_number(value)),
                 },
@@ -715,50 +725,55 @@ fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<Search
     results
 }
 
-const SETTINGS_ITEMS: &[(&str, &[&str])] = &[
+fn matches_names(query: &str, names: (&str, &str), keywords: &[&str]) -> bool {
+    names.0.to_lowercase().contains(query)
+        || names.1.contains(query)
+        || keywords.iter().any(|keyword| keyword.contains(query))
+}
+
+const SETTINGS_ITEMS: &[((&str, &str), &[&str])] = &[
     (
-        "General Settings",
-        &["device", "language", "region", "time"],
+        ("General Settings", "一般"),
+        &["device", "language", "region", "time", "デバイス", "言語", "地域", "時刻"],
     ),
     (
-        "Appearance Settings",
-        &["theme", "wallpaper", "accent", "display"],
+        ("Appearance Settings", "外観"),
+        &["theme", "wallpaper", "accent", "display", "テーマ", "壁紙", "ライト", "ダーク", "配色"],
     ),
-    ("Input Settings", &["keyboard", "mouse", "touchpad", "ime"]),
     (
-        "Notification Settings",
-        &["notification", "focus", "banner"],
+        ("Accessibility Settings", "アクセシビリティ"),
+        &[
+            "contrast", "text size", "display scale", "window buttons", "button boundaries", "reduce motion",
+            "文字サイズ", "文字の大きさ", "表示倍率", "ボタンの輪郭", "ボタンの境界", "コントラスト", "アニメーション",
+        ],
     ),
-    ("Security Settings", &["security", "certificate", "trust"]),
-    ("Default Apps", &["default", "association", "file type"]),
-    ("Applications", &["application", "permission", "capability"]),
+    (
+        ("Input Settings", "入力"),
+        &["keyboard", "mouse", "touchpad", "ime", "キーボード", "マウス", "タッチパッド", "日本語入力"],
+    ),
+    (
+        ("Notification Settings", "通知"),
+        &["notification", "focus", "banner", "集中モード", "バナー"],
+    ),
+    (
+        ("Security Settings", "セキュリティ"),
+        &["security", "certificate", "trust", "証明書", "信頼"],
+    ),
+    (
+        ("Default Apps", "既定のアプリ"),
+        &["default", "association", "file type", "デフォルト", "関連付け", "ファイルの種類"],
+    ),
+    (
+        ("Applications", "アプリケーション"),
+        &["application", "permission", "capability", "アプリ", "権限"],
+    ),
 ];
 
-const SYSTEM_ACTIONS: &[(&str, &[&str], SymbolName, SystemAction)] = &[
-    (
-        "Lock Screen",
-        &["lock"],
-        SymbolName::Lock,
-        SystemAction::LockScreen,
-    ),
-    (
-        "Sleep",
-        &["sleep", "suspend"],
-        SymbolName::Minus,
-        SystemAction::Sleep,
-    ),
-    (
-        "Restart",
-        &["restart", "reboot"],
-        SymbolName::Refresh,
-        SystemAction::Restart,
-    ),
-    (
-        "Shut Down",
-        &["shutdown", "power off"],
-        SymbolName::XCircle,
-        SystemAction::ShutDown,
-    ),
+const SYSTEM_ACTIONS: &[(&[&str], SymbolName, SystemAction)] = &[
+    (&["lock", "画面ロック"], SymbolName::Lock, SystemAction::LockScreen),
+    (&["sleep", "suspend", "休止"], SymbolName::Minus, SystemAction::Sleep),
+    (&["restart", "reboot"], SymbolName::Refresh, SystemAction::Restart),
+    (&["shutdown", "power off", "シャットダウン", "電源"], SymbolName::XCircle, SystemAction::ShutDown),
 ];
 
 fn index_home_files() -> Vec<PathBuf> {
@@ -1135,6 +1150,25 @@ mod tests {
     }
 
     #[test]
+    fn searches_both_languages_and_displays_the_current_locale() {
+        for query in ["文字サイズ", "ボタンの輪郭", "  TEXT SIZE  "] {
+            let results = build_results(query, &[], &[], Language::Japanese);
+            assert!(results.iter().any(|result|
+                result.title == "アクセシビリティ"
+                    && result.subtitle == "設定を開く"
+                    && matches!(result.action, SearchAction::Settings)));
+        }
+        let english = build_results("マウス", &[], &[], Language::English);
+        assert_eq!(english[0].title, "Input Settings");
+        let japanese = build_results(" SHUTDOWN ", &[], &[], Language::Japanese);
+        assert_eq!(japanese[0].title, "システム終了");
+        assert_eq!(japanese[0].subtitle, "システム操作");
+        assert!(matches!(japanese[0].action, SearchAction::System(SystemAction::ShutDown)));
+        let calculation = build_results("8 + 2", &[], &[], Language::Japanese);
+        assert_eq!(calculation[0].subtitle, "計算 · 8 + 2");
+    }
+
+    #[test]
     fn search_limits_results() {
         let apps = (0..12)
             .map(|index| AppInfo {
@@ -1149,6 +1183,6 @@ mod tests {
                 resources: Vec::new(),
             })
             .collect::<Vec<_>>();
-        assert_eq!(build_results("app", &apps, &[]).len(), MAX_RESULTS);
+        assert_eq!(build_results("app", &apps, &[], Language::English).len(), MAX_RESULTS);
     }
 }

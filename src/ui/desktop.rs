@@ -199,11 +199,14 @@ pub(crate) fn view(
         apps.clone(),
         Rc::clone(&fast_poll_until),
     );
+    let language = system_bar.with(|state| state.interface_language)
+        .unwrap_or(appcore::localization::Language::English);
     let os_menu = super::menu::view(
         Rc::clone(&platform),
         menu_open.clone(),
         windows.clone(),
         session_user,
+        language,
     );
     let root =
         super::popup_menu::PopupMenu::new(root, os_menu, menu_open.clone(), menu_interaction);
@@ -218,7 +221,7 @@ pub(crate) fn view(
         notification_center_open,
         app_library_open,
     )
-    .with_language(system_bar.with(|state| state.interface_language).unwrap_or(appcore::localization::Language::English))
+    .with_language(language)
     .with_icon_cache(icon_cache.clone());
     let root = PointerTracker::new(root, Rc::clone(&cursor_pointer)).with_chrome(chrome);
 
