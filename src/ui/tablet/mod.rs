@@ -220,10 +220,47 @@ pub(crate) struct TabletState {
     // adapters. Surface remains the authoritative exclusive presentation.
     notification_open: State<bool>,
     control_open: State<bool>,
-    press: Option<(Rect, viewkit::omochi::OmochiSurface)>,
+    press: Option<(Rect, IconPress)>,
     error: Option<String>,
     keyboard_captured: Cell<bool>,
 }
+enum IconPress {
+    Highlight(Point),
+    Deform(viewkit::omochi::OmochiSurface),
+}
+
+impl IconPress {
+    fn new(theme: &Theme, point: Point, now: Instant) -> Self {
+        if theme.motion.omochi.enabled {
+            let surface = viewkit::omochi::OmochiSurface::new(
+                viewkit::omochi::DEFAULT_MATERIAL,
+                viewkit::omochi::DEFAULT_BURGERS,
+                viewkit::omochi::PullMode::Displacement,
+            );
+            surface.begin_press(point, now);
+            Self::Deform(surface)
+        } else {
+            Self::Highlight(point)
+        }
+    }
+
+    fn update(&self, position: Point, ending: bool, now: Instant) -> bool {
+        match self {
+            Self::Highlight(origin) => {
+                !ending && (position.x - origin.x).hypot(position.y - origin.y) <= gesture::SLOP
+            }
+            Self::Deform(surface) => {
+                if ending {
+                    surface.end_press(now);
+                } else {
+                    surface.move_press(position, now);
+                }
+                true
+            }
+        }
+    }
+}
+
 impl Default for TabletState {
     fn default() -> Self {
         Self {
@@ -1361,16 +1398,7 @@ impl TabletShell {
                     _ => state.app_scroll,
                 };
             }
-            if primary
-                && matches!(origin, Origin::Home(Some(_)) | Origin::Dock)
-                && context.theme().motion.omochi.enabled
-            {
-                let press = viewkit::omochi::OmochiSurface::new(
-                    viewkit::omochi::DEFAULT_MATERIAL,
-                    viewkit::omochi::DEFAULT_BURGERS,
-                    viewkit::omochi::PullMode::Displacement,
-                );
-                press.begin_press(position, now);
+            if primary && matches!(origin, Origin::Home(Some(_)) | Origin::Dock) {
                 let bounds = if let Origin::Home(Some(id)) = origin {
                     state
                         .layout
@@ -1381,20 +1409,16 @@ impl TabletShell {
                             geometry.icon_rect(geometry.home_cell(item.slot, state.scroll.value))
                         })
                 } else {
-                    let index = ((position.y - geometry.dock.origin.y - geometry.gap * 0.5
-                        + state.dock_scroll)
-                        / geometry.dock_pitch)
-                        .floor();
-                    let size = geometry.dock.size.width - geometry.gap;
-                    Some(Rect::new(
-                        geometry.dock.origin.x + geometry.gap * 0.5,
-                        geometry.dock.origin.y + geometry.gap * 0.5 + index * geometry.dock_pitch
-                            - state.dock_scroll,
-                        size,
-                        size,
-                    ))
+                    let first = geometry.dock_icon(0, state.dock_scroll);
+                    let index = ((position.y - first.origin.y) / geometry.dock_pitch)
+                        .floor()
+                        .max(0.0) as usize;
+                    let icon = geometry.dock_icon(index, state.dock_scroll);
+                    icon.contains(position).then_some(icon)
                 };
-                state.press = bounds.map(|bounds| (bounds, press));
+                state.press = bounds.map(|bounds| {
+                    (bounds, IconPress::new(context.theme(), position, now))
+                });
             }
         } else if !self.state.borrow().gestures.contains(id) {
             if self.state.borrow().surface == Surface::Library {
@@ -1424,12 +1448,8 @@ impl TabletShell {
             if state.gestures.owns(id) {
                 let ending = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
                 ends_navigation = ending && state.gestures.edge_active();
-                if let Some((_, press)) = &state.press {
-                    if ending {
-                        press.end_press(now);
-                    } else {
-                        press.move_press(position, now);
-                    }
+                if state.press.as_ref().is_some_and(|(_, press)| !press.update(position, ending, now)) {
+                    state.press = None;
                 }
             }
             let action = match phase {

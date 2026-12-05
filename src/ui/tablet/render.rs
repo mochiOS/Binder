@@ -18,6 +18,13 @@ pub(super) struct Geometry {
     pub dock_pitch: f32,
 }
 
+fn paint_icon_press_layer(bounds: Rect, context: &mut PaintContext<'_>) {
+    Rectangle::new()
+        .color(RectangleColor::Custom(context.theme.button.ghost.pressed.background))
+        .radius(crate::ui::app_icon::radius(bounds))
+        .paint(bounds, context);
+}
+
 struct NotificationSheetLayout {
     time: Rect,
     date: Rect,
@@ -71,6 +78,16 @@ impl NotificationSheetLayout {
 }
 
 impl Geometry {
+    pub(super) fn dock_icon(&self, index: usize, scroll: f32) -> Rect {
+        let size = (self.dock.size.width - self.gap).max(24.0);
+        Rect::new(
+            self.dock.origin.x + self.gap * 0.5,
+            self.dock.origin.y + self.gap * 0.5 + index as f32 * self.dock_pitch - scroll,
+            size,
+            size,
+        )
+    }
+
     pub fn for_environment(
         bounds: Rect,
         theme: &Theme,
@@ -415,7 +432,14 @@ impl TabletShell {
     }
     fn paint_icon(&self, app: &AppInfo, bounds: Rect, context: &mut PaintContext<'_>) {
         let state = self.state.borrow();
-        if let Some((pressed, press)) = &state.press {
+        if let Some((pressed, IconPress::Highlight(_))) = &state.press
+            && *pressed == bounds
+        {
+            self.icons.paint(app, bounds, context);
+            paint_icon_press_layer(bounds, context);
+            return;
+        }
+        if let Some((pressed, IconPress::Deform(press))) = &state.press {
             if *pressed == bounds {
                 let points = viewkit::omochi::rounded_rect_points(
                     bounds.size.width,
@@ -851,12 +875,8 @@ impl TabletShell {
             .display_list
             .sample_background(geometry.dock, context.theme.shell.window_background);
         let material = super::super::dock_material::DockMaterial::for_backdrop(background, context.theme);
-        let size = (geometry.dock.size.width - geometry.gap).max(24.0);
-        let first_icon = Rect::new(
-            geometry.dock.origin.x + geometry.gap * 0.5,
-            geometry.dock.origin.y + geometry.gap * 0.5,
-            size, size,
-        );
+        let first_icon = geometry.dock_icon(0, 0.0);
+        let size = first_icon.size.width;
         let radius = super::super::dock_material::enclosing_radius(geometry.dock, first_icon);
         Rectangle::new()
             .color(RectangleColor::Custom(material.background))
@@ -870,12 +890,7 @@ impl TabletShell {
             radius,
         });
         for (index, app) in apps.iter().enumerate() {
-            let icon = Rect::new(
-                first_icon.origin.x,
-                first_icon.origin.y + index as f32 * geometry.dock_pitch - scroll,
-                size,
-                size,
-            );
+            let icon = geometry.dock_icon(index, scroll);
             if icon.intersection(geometry.dock).is_none() {
                 continue;
             }
@@ -1362,7 +1377,7 @@ impl TabletShell {
                 );
         }
         let mut state = self.state.borrow_mut();
-        if let Some((bounds, press)) = &state.press {
+        if let Some((bounds, IconPress::Deform(press))) = &state.press {
             let points = viewkit::omochi::rounded_rect_points(
                 bounds.size.width,
                 bounds.size.height,
@@ -1385,6 +1400,43 @@ impl TabletShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use viewkit::draw_command::DisplayList;
+    use viewkit::typography::TextMeasurer;
+
+    #[test]
+    fn material_tablet_press_draws_the_shared_layer_at_the_icon_radius() {
+        let icon = Rect::new(30.0, 60.0, 64.0, 64.0);
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let mut list = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            let mut context = PaintContext::new(&mut list, &theme, &theme.typography, &mut text);
+            paint_icon_press_layer(icon, &mut context);
+            assert!(list.commands().iter().any(|command| matches!(
+                command,
+                DrawCommand::FillRoundedRect { rect, radius, color }
+                    if *rect == icon
+                        && *radius == crate::ui::app_icon::corner_radius(icon)
+                        && *color == theme.button.ghost.pressed.background
+                        && color.alpha > 0
+            )));
+        }
+    }
+
+    #[test]
+    fn tablet_highlight_clears_on_release_or_drag_and_reduced_motion_still_has_feedback() {
+        let start = Point::new(20.0, 20.0);
+        let now = Instant::now();
+        let mut reduced = Theme::LIGHT;
+        reduced.motion = reduced.motion.reduced();
+        for theme in [Theme::MATERIAL_DARK, reduced] {
+            let press = IconPress::new(&theme, start, now);
+            assert!(matches!(press, IconPress::Highlight(_)));
+            assert!(press.update(Point::new(24.0, 20.0), false, now));
+            assert!(!press.update(start, true, now));
+            assert!(!press.update(Point::new(35.0, 20.0), false, now));
+        }
+    }
+
     #[test]
     fn notification_column_keeps_header_and_touch_controls_clear_in_both_orientations() {
         for (width, height) in [(800., 1100.), (1280., 800.), (600., 480.)] {
