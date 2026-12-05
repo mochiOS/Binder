@@ -345,6 +345,7 @@ impl<C: View> View for StatusAreaLayer<C> {
                 }
             }
         }
+        self.bar.paint_focus_feedback(Self::strip(bounds), context);
         if let Some(menu) = self.context()
             && menu.is_open()
         {
@@ -531,12 +532,16 @@ mod tests {
         }
     }
     fn layer() -> StatusAreaLayer<WindowProbe> {
+        layer_with_state(State::new(SystemBarState::default()))
+    }
+
+    fn layer_with_state(system_bar: State<SystemBarState>) -> StatusAreaLayer<WindowProbe> {
         let controls = State::new(false);
         let notifications = State::new(false);
         let menu = State::new(false);
         let preferences = Rc::new(RefCell::new(ControlCenterPreferences::default()));
         let bar = super::super::top_bar::view(
-            State::new(SystemBarState::default()),
+            system_bar,
             menu.clone(),
             controls.clone(),
             notifications.clone(),
@@ -717,6 +722,59 @@ mod tests {
         assert!(paint_hits().contains(&expected));
         layer.update_hover(bounds, None);
         assert!(!paint_hits().contains(&expected));
+    }
+
+    #[test]
+    fn focused_control_remains_visible_while_windows_hide_both_status_areas() {
+        use mochios_viewkit_gpu_protocol::accessibility_focus as focus;
+        use viewkit::draw_command::DrawCommand;
+
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let theme = Theme::MATERIAL_DARK;
+        let system_bar = State::new(SystemBarState::default());
+        let layer = layer_with_state(system_bar.clone());
+        overlap(&layer);
+        layer.windows.update(|desktop| desktop.windows[0].frame = bounds);
+        assert!(!layer.should_show(bounds, 0));
+        assert!(!layer.should_show(bounds, 1));
+
+        let mut text = TextMeasurer::new();
+        let mut draw = || {
+            let mut list = DisplayList::new();
+            layer.paint(
+                bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+            );
+            list
+        };
+        let hidden = draw();
+        assert!(hidden.input_regions().is_empty());
+
+        system_bar.update(|bar| {
+            bar.focus_feedback = Some(crate::platform::FocusFeedback {
+                role: focus::Role::TextField,
+                flags: focus::ENABLED,
+                label: String::from("Search Settings"),
+            });
+        });
+        let shown = draw();
+        let label = shown.commands().iter().find_map(|op| match op {
+            DrawCommand::DrawText { command } if command.text == "Search Settings · Text field" => {
+                Some(command.bounds)
+            }
+            _ => None,
+        }).expect("keyboard focus information is visible even when both status areas are hidden");
+        let [left, right] = layer.regions(bounds);
+        assert!(label.origin.x >= left.origin.x + left.size.width);
+        assert!(label.origin.x + label.size.width <= right.origin.x);
+        assert_eq!(label.intersection(StatusAreaLayer::<WindowProbe>::strip(bounds)), Some(label));
+        assert!(shown.input_regions().is_empty());
+
+        system_bar.update(|bar| bar.focus_feedback = None);
+        assert!(!draw().commands().iter().any(|op| matches!(
+            op,
+            DrawCommand::DrawText { command } if command.text == "Search Settings · Text field"
+        )));
     }
 
     #[test]

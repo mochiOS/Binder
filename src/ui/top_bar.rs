@@ -379,32 +379,60 @@ impl SystemBar {
     }
 }
 impl SystemBar {
+    pub(crate) fn paint_focus_feedback(&self, bounds: Rect, context: &mut PaintContext<'_>) {
+        let Some(label) = self.label_state.with(focus_feedback_label) else {
+            return;
+        };
+        let theme = context.theme;
+        let [left, right] = self.regions(bounds);
+        let left = left.origin.x + left.size.width + theme.spacing.medium;
+        let right = right.origin.x - theme.spacing.medium;
+        let available = (right - left).max(0.0).min(theme.layout.content_max_width);
+        if available < theme.layout.large_control_height * 2.0 {
+            return;
+        }
+
+        let text = Text::label(label)
+            .single_line(true)
+            .alignment(TextAlignment::Center)
+            .accessibility_hidden(true)
+            .color(theme.colors.text_primary);
+        let inset = theme.spacing.medium;
+        let height = (context.typography.style(TextRole::Label).line_height
+            * context.text_measurer.font_scale())
+            .min(bounds.size.height);
+        let width = {
+            let mut measure = MeasureContext {
+                theme,
+                typography: context.typography,
+                text_measurer: &mut *context.text_measurer,
+            };
+            (text.measure(
+                Constraints::loose(Size::new(available - inset * 2.0, height)),
+                &mut measure,
+            ).width + inset * 2.0).min(available)
+        };
+        let chrome_height = (height + theme.spacing.small).min(bounds.size.height);
+        let x = (left + right - width) * 0.5;
+        let y = bounds.origin.y + (bounds.size.height - chrome_height) * 0.5;
+        Rectangle::new()
+            .color(RectangleColor::Custom(theme.colors.elevated_surface))
+            .radius(theme.button.radius)
+            .paint(Rect::new(x, y, width, chrome_height), context);
+        text.paint(
+            Rect::new(
+                x + inset,
+                y + (chrome_height - height) * 0.5,
+                (width - inset * 2.0).max(0.0),
+                height,
+            ),
+            context,
+        );
+    }
+
     pub(crate) fn paint_part(&self, part: usize, bounds: Rect, context: &mut PaintContext<'_>) {
         if part == 0 {
             self.logo.paint(logo_frame(bounds), context);
-            if let Some(label) = self.label_state.with(focus_feedback_label) {
-                let theme = context.theme;
-                let logo = logo_frame(bounds);
-                let left = logo.origin.x + logo.size.width + theme.spacing.medium;
-                let right = self.pill(bounds).origin.x - theme.spacing.medium;
-                let available = (right - left).max(0.0);
-                let width = available.min(theme.layout.content_max_width);
-                if width >= theme.layout.large_control_height * 2.0 {
-                    let font_height = context.typography.style(TextRole::Label).line_height
-                        * context.text_measurer.font_scale();
-                    let height = (font_height + theme.spacing.small * 2.0).min(bounds.size.height);
-                    let x = left + (available - width) * 0.5;
-                    let y = bounds.origin.y + (bounds.size.height - height) * 0.5;
-                    Rectangle::new()
-                        .color(RectangleColor::Custom(theme.colors.elevated_surface))
-                        .radius(theme.button.radius)
-                        .paint(Rect::new(x, y, width, height), context);
-                    Text::label(label).single_line(true).alignment(TextAlignment::Center)
-                        .accessibility_hidden(true).color(theme.colors.text_primary)
-                        .paint(Rect::new(x + theme.spacing.medium, y + (height - font_height).max(0.0) * 0.5,
-                            (width - theme.spacing.medium * 2.0).max(0.0), height.min(font_height)), context);
-                }
-            }
             return;
         }
         let layout = self.resolved_frames(bounds);
@@ -528,6 +556,7 @@ impl View for SystemBar {
         self.measure_labels(context);
         self.paint_part(0, bounds, context);
         self.paint_part(1, bounds, context);
+        self.paint_focus_feedback(bounds, context);
     }
     fn handle_event(
         &self,
