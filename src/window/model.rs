@@ -171,6 +171,7 @@ impl DesktopWindows {
                         && window.remote_window == Some(native.window)
                 })
         });
+        let mut focused_native = None;
         for native in snapshot {
             let index = self.windows.iter().position(|window| {
                 window.externally_composited()
@@ -204,8 +205,15 @@ impl DesktopWindows {
             // may have cancelled its unsaved-document confirmation.
             window.close_requested = false;
             if native.focused && !native.minimized {
-                self.focused = Some(window.id);
+                focused_native = Some(window.id);
             }
+        }
+        // Pointer focus happens in the compositor. Use the same ordering as
+        // Binder activation so Alt+Tab finds the previously focused window.
+        if let Some(id) = focused_native
+            && (self.focused != Some(id) || self.windows.last().map(|window| window.id) != Some(id))
+        {
+            self.focus(id);
         }
         if self.focused.is_some_and(|id| {
             !self
@@ -875,6 +883,40 @@ pub struct WindowDrag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compositor_focus_changes_preserve_recent_window_order() {
+        let mut desktop = DesktopWindows::default();
+        let mut snapshot = [71, 72, 73].map(|process| crate::platform::NativeWindow {
+            process_id: ProcessId(process),
+            window: RemoteWindowId(u64::from(process) + 1000),
+            title: format!("App {process}"),
+            frame: Rect::new(32.0, 40.0, 600.0, 480.0),
+            focused: process == 73,
+            minimized: false,
+            resizable: true,
+        });
+        let recent_processes = |desktop: &DesktopWindows| {
+            desktop.windows.iter().rev().map(|window| window.process_id.unwrap().0)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(desktop.synchronize_native(&snapshot));
+        assert_eq!(recent_processes(&desktop), [73, 72, 71]);
+
+        // The compositor records focus independently from its enumeration order.
+        snapshot[2].focused = false;
+        snapshot[0].focused = true;
+        assert!(desktop.synchronize_native(&snapshot));
+        assert_eq!(desktop.focused_process_id(), Some(ProcessId(71)));
+        assert_eq!(recent_processes(&desktop), [71, 73, 72]);
+        assert!(!desktop.synchronize_native(&snapshot));
+
+        snapshot[0].focused = false;
+        snapshot[1].focused = true;
+        assert!(desktop.synchronize_native(&snapshot));
+        assert_eq!(recent_processes(&desktop), [72, 71, 73]);
+    }
+
     #[test]
     fn compositor_snapshots_preserve_real_tokens_and_internal_windows() {
         let mut desktop = DesktopWindows::default();
