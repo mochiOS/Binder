@@ -51,7 +51,6 @@ pub(crate) struct PopupMenu<C> {
     open: State<bool>,
     interaction: Rc<PopupMenuInteraction>,
 
-    menu_frame: Rect,
     trigger_frame: Rect,
 }
 
@@ -65,19 +64,11 @@ where
         open: State<bool>,
         interaction: Rc<PopupMenuInteraction>,
     ) -> Self {
-        let menu_height = menu.preferred_height(&Theme::current());
         Self {
             content,
             menu,
             open,
             interaction,
-
-            menu_frame: Rect::new(
-                super::desktop_metrics::LOGO_INSET,
-                super::desktop_metrics::OS_MENU_TOP,
-                super::desktop_metrics::OS_MENU_WIDTH,
-                menu_height,
-            ),
 
             trigger_frame: Rect::new(5.0, 5.0, 44.0, 44.0),
         }
@@ -92,10 +83,25 @@ where
         )
     }
 
-    fn redraw_frame(&self, bounds: Rect, theme: &viewkit::theme::Theme) -> Rect {
+    fn menu_bounds(&self, bounds: Rect, context: &mut MeasureContext<'_>) -> Rect {
+        use super::desktop_metrics::{LOGO_INSET, OS_MENU_TOP, OS_MENU_WIDTH};
+
+        let menu_size = self.menu.measure(
+            Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY)), context,
+        );
+        let max_width = (bounds.size.width - LOGO_INSET * 2.0).max(0.0)
+            .min(context.theme.layout.content_max_width);
+        let width = menu_size.width.max(OS_MENU_WIDTH).min(max_width);
+        let max_height = (bounds.size.height - OS_MENU_TOP - LOGO_INSET).max(0.0);
+        let height = self.menu.measure(
+            Constraints::new(Size::new(width, 0.0), Size::new(width, max_height)), context,
+        ).height;
+        Rect::new(bounds.origin.x + LOGO_INSET, bounds.origin.y + OS_MENU_TOP, width, height)
+    }
+
+    fn redraw_frame(&self, bounds: Rect, menu: Rect, theme: &Theme) -> Rect {
         let margin = theme.surface.shadow_outset(&theme.shadows) + 2.0;
-        Self::absolute_frame(bounds, self.trigger_frame)
-            .union(Self::absolute_frame(bounds, self.menu_frame).expanded(margin))
+        Self::absolute_frame(bounds, self.trigger_frame).union(menu.expanded(margin))
     }
 }
 
@@ -120,10 +126,18 @@ where
             },
             Instant::now(),
         );
-        if let Some(deadline) = next {
-            context.request_redraw_in_at(self.redraw_frame(bounds, context.theme), deadline);
+        if amount <= 0.0 && next.is_none() {
+            self.interaction.presented.set(None);
+            return;
         }
-        let menu_bounds = Self::absolute_frame(bounds, self.menu_frame);
+        let menu_bounds = self.menu_bounds(bounds, &mut MeasureContext {
+            theme: context.theme,
+            typography: context.typography,
+            text_measurer: context.text_measurer,
+        });
+        if let Some(deadline) = next {
+            context.request_redraw_in_at(self.redraw_frame(bounds, menu_bounds, context.theme), deadline);
+        }
         let transform = presentation(menu_bounds, amount, context.theme.motion.menu_closed_scale);
         self.interaction.presented.set(Some(transform));
         if amount <= 0.0 {
@@ -143,12 +157,13 @@ where
         if !self.open.get() {
             let result = self.content.handle_event(bounds, event, context);
             if self.open.get() {
-                context.request_redraw_in(self.redraw_frame(bounds, context.theme()));
+                let menu_bounds = self.menu_bounds(bounds, &mut context.measure_context());
+                context.request_redraw_in(self.redraw_frame(bounds, menu_bounds, context.theme()));
             }
             return result;
         }
 
-        let menu_bounds = Self::absolute_frame(bounds, self.menu_frame);
+        let menu_bounds = self.menu_bounds(bounds, &mut context.measure_context());
 
         let trigger_bounds = Self::absolute_frame(bounds, self.trigger_frame);
         let transform = self.interaction.presented.get().unwrap_or_else(|| {
@@ -161,13 +176,13 @@ where
                 key: Key::Escape, ..
             } => {
                 self.open.set(false);
-                context.request_redraw_in(self.redraw_frame(bounds, context.theme()));
+                context.request_redraw_in(self.redraw_frame(bounds, menu_bounds, context.theme()));
                 EventResult::Consumed
             }
 
             ViewEvent::FocusChanged { focused: false } => {
                 self.open.set(false);
-                context.request_redraw_in(self.redraw_frame(bounds, context.theme()));
+                context.request_redraw_in(self.redraw_frame(bounds, menu_bounds, context.theme()));
                 EventResult::Consumed
             }
 
@@ -220,7 +235,7 @@ where
                     return self.content.handle_event(bounds, event, context);
                 }
                 self.open.set(false);
-                context.request_redraw_in(self.redraw_frame(bounds, context.theme()));
+                context.request_redraw_in(self.redraw_frame(bounds, menu_bounds, context.theme()));
                 EventResult::Consumed
             }
 
@@ -236,7 +251,7 @@ where
                     let result = self.menu.handle_event(menu_bounds, &menu_event, context);
 
                     if !self.open.get() {
-                        context.request_redraw_in(self.redraw_frame(bounds, context.theme()));
+                        context.request_redraw_in(self.redraw_frame(bounds, menu_bounds, context.theme()));
                     }
 
                     return result.merge(EventResult::Consumed);
@@ -377,6 +392,30 @@ mod tests {
         assert_eq!(presentation(bounds, 0.0, 0.92).opacity, 0.0);
     }
     #[test]
+    fn translated_labels_can_widen_the_popup_and_keep_its_bottom_item_accessible() {
+        let theme = Theme::current();
+        let popup = PopupMenu::new(
+            Rectangle::new(),
+            Menu::new().compact()
+                .item(MenuItem::new("このシステムについての詳細情報を表示"))
+                .item(MenuItem::new("設定")),
+            State::new(true),
+            Rc::new(PopupMenuInteraction::default()),
+        );
+        let mut text = TextMeasurer::new();
+        let display = Rect::new(0.0, 0.0, 640.0, 480.0);
+        let mut measure = MeasureContext {
+            theme: &theme, typography: &theme.typography, text_measurer: &mut text,
+        };
+        let wide = popup.menu_bounds(display, &mut measure);
+        let narrow = popup.menu_bounds(Rect::new(0.0, 0.0, 180.0, 480.0), &mut measure);
+        assert!(wide.size.width > super::super::desktop_metrics::OS_MENU_WIDTH);
+        assert!(narrow.size.width < wide.size.width);
+        assert!(narrow.size.height > wide.size.height);
+        assert!(narrow.origin.x + narrow.size.width <= 180.0);
+    }
+
+    #[test]
     fn clicking_a_scaled_item_uses_its_visible_position() {
         let theme = Theme::current();
         let calls = Rc::new(Cell::new(0));
@@ -390,20 +429,21 @@ mod tests {
             State::new(true),
             Rc::clone(&interaction),
         );
-        let transform = presentation(popup.menu_frame, 0.5, theme.motion.menu_closed_scale);
+        let mut measurer = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
+        let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let menu = popup.menu_bounds(bounds, &mut context.measure_context());
+        let transform = presentation(menu, 0.5, theme.motion.menu_closed_scale);
         interaction.presented.set(Some(transform));
         let logical = Point::new(
-            popup.menu_frame.origin.x + theme.menu.compact_padding + 0.1,
-            popup.menu_frame.origin.y
+            menu.origin.x + theme.menu.compact_padding + 0.1,
+            menu.origin.y
                 + theme.menu.compact_padding
                 + theme.menu.compact_row_height * 0.5,
         );
         let visible = transform.point(logical);
         // The visible left edge falls outside the untransformed item.
         assert!(visible.x < logical.x - 0.1);
-        let mut measurer = TextMeasurer::new();
-        let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
-        let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
         popup.handle_event(
             bounds,
             &ViewEvent::PointerPressed {
