@@ -20,6 +20,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
+use appcore::localization::Language;
 use viewkit::components::EmptyView;
 use viewkit::software_keyboard::KeyboardAction;
 use viewkit::{
@@ -216,6 +217,7 @@ pub(crate) struct TabletState {
     last_application_bounds: Option<Rect>,
     notification_interaction: Rc<super::notification_center::NotificationCenterInteraction>,
     notification_settings: ButtonInteractionState,
+    finish_edit: ButtonInteractionState,
     // Existing overlay components request dismissal through these retained
     // adapters. Surface remains the authoritative exclusive presentation.
     notification_open: State<bool>,
@@ -301,6 +303,7 @@ impl Default for TabletState {
                 super::notification_center::NotificationCenterInteraction::default(),
             ),
             notification_settings: ButtonInteractionState::new(),
+            finish_edit: ButtonInteractionState::new(),
             notification_open: State::new(false),
             control_open: State::new(false),
             press: None,
@@ -1029,7 +1032,8 @@ impl TabletShell {
                     let target = geometry.home_cell(slot, state.scroll.value);
                     let combine = point.x > target.origin.x + target.size.width * 0.25
                         && point.x < target.origin.x + target.size.width * 0.75;
-                    if state.layout.move_item(id, slot, combine) {
+                    let folder_name = self.language().text("Folder", "フォルダー");
+                    if state.layout.move_item(id, slot, combine, folder_name) {
                         if let Err(error) = state.layout.save() {
                             state.error = Some(format!("Home layout could not be saved: {error}"));
                         }
@@ -1144,9 +1148,15 @@ impl TabletShell {
         }
     }
 
+    fn language(&self) -> Language {
+        self.resources.system_bar.with(|state| state.interface_language)
+            .unwrap_or(Language::English)
+    }
+
     fn search(&self) -> TextField {
+        let label = self.language().text("Search applications", "アプリケーションを検索");
         TextField::with_interaction(self.state.borrow().search.clone())
-            .placeholder("Search applications")
+            .placeholder(label)
             .leading_symbol(SymbolName::Search)
             .size(TextFieldSize::Touch)
     }
@@ -1581,6 +1591,30 @@ impl TabletShell {
         let geometry = self.geometry(bounds, context.theme(), context.environment());
         if self.keyboard_event(&geometry, event, context) {
             return EventResult::Consumed;
+        }
+        let editing_home = {
+            let state = self.state.borrow();
+            state.surface == Surface::Home && state.editing
+        };
+        if editing_home && matches!(
+            event,
+            ViewEvent::KeyPressed { .. }
+                | ViewEvent::KeyReleased { .. }
+                | ViewEvent::KeyboardFocusRequested { .. }
+                | ViewEvent::FocusVisibilityChanged { .. }
+                | ViewEvent::FocusChanged { .. }
+                | ViewEvent::ReconcileComponents { .. }
+        ) {
+            let button = self.finish_edit_button();
+            let result = button.handle_event(geometry.finish_edit, event, context);
+            if button.interaction().take_clicked() {
+                self.state.borrow_mut().editing = false;
+                context.request_redraw();
+                return EventResult::Consumed;
+            }
+            if result.is_consumed() {
+                return result;
+            }
         }
         if self.state.borrow().surface == Surface::Notifications
             && matches!(

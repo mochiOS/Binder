@@ -41,6 +41,8 @@ pub(crate) fn view(
 ) -> SystemBar {
     let palette = interaction.borrow().status_palette.clone();
     let hovered = interaction.borrow().status_hovered.clone();
+    let language = state.with(|value| value.interface_language)
+        .unwrap_or(appcore::localization::Language::English);
     let catalog = status_items::catalog(&apps.get());
     interaction
         .borrow_mut()
@@ -55,7 +57,7 @@ pub(crate) fn view(
         .content_padding(false)
         .content(Logo)
         .style(ButtonStyle::Ghost)
-        .accessibility_label("mochiOS menu")
+        .accessibility_label(language.text("mochiOS menu", "mochiOS メニュー"))
         .on_click(move || {
             menu.set(!menu.get());
             controls.set(false);
@@ -71,7 +73,7 @@ pub(crate) fn view(
             .style(ButtonStyle::Ghost)
             .radius(CornerRadius::Full)
             .shadow(ShadowStyle::None)
-            .accessibility_label("Control Center")
+            .accessibility_label(language.text("Control Center", "コントロールセンター"))
             .on_click(move || {
                 controls.set(!controls.get());
                 menu.set(false);
@@ -84,7 +86,7 @@ pub(crate) fn view(
                 .content_padding(false)
                 .style(ButtonStyle::Ghost)
                 .shadow(ShadowStyle::None)
-                .accessibility_label(&item.title);
+                .accessibility_label(item.title(language));
         if item.action == ItemAction::ToggleInput {
             button = button.content(InputLanguage(state.clone(), palette.clone()));
         } else {
@@ -132,7 +134,7 @@ pub(crate) fn view(
             .content_padding(false)
             .content(Clock(state.clone(), palette.clone()))
             .style(ButtonStyle::Ghost)
-            .accessibility_label("Date and time");
+            .accessibility_label(language.text("Date and time", "日付と時刻"));
     SystemBar {
         logo,
         status,
@@ -225,9 +227,18 @@ impl SystemBar {
         self.clock = self.clock.on_click(callback);
         self
     }
+    pub(crate) fn language(&self) -> appcore::localization::Language {
+        self.label_state.with(|state| state.interface_language)
+            .unwrap_or(appcore::localization::Language::English)
+    }
+
     pub(crate) fn pill(&self, bounds: Rect) -> Rect {
         self.resolved_frames(bounds).pill
     }
+    pub(crate) fn logo_click_region(&self, bounds: Rect) -> Rect {
+        logo_frame(bounds)
+    }
+
     pub(crate) fn menu_click_region(&self, bounds: Rect) -> Rect {
         let pill = self.pill(bounds);
         Rect::new(
@@ -371,6 +382,29 @@ impl SystemBar {
     pub(crate) fn paint_part(&self, part: usize, bounds: Rect, context: &mut PaintContext<'_>) {
         if part == 0 {
             self.logo.paint(logo_frame(bounds), context);
+            if let Some(label) = self.label_state.with(focus_feedback_label) {
+                let theme = context.theme;
+                let logo = logo_frame(bounds);
+                let left = logo.origin.x + logo.size.width + theme.spacing.medium;
+                let right = self.pill(bounds).origin.x - theme.spacing.medium;
+                let available = (right - left).max(0.0);
+                let width = available.min(theme.layout.content_max_width);
+                if width >= theme.layout.large_control_height * 2.0 {
+                    let font_height = context.typography.style(TextRole::Label).line_height
+                        * context.text_measurer.font_scale();
+                    let height = (font_height + theme.spacing.small * 2.0).min(bounds.size.height);
+                    let x = left + (available - width) * 0.5;
+                    let y = bounds.origin.y + (bounds.size.height - height) * 0.5;
+                    Rectangle::new()
+                        .color(RectangleColor::Custom(theme.colors.elevated_surface))
+                        .radius(theme.button.radius)
+                        .paint(Rect::new(x, y, width, height), context);
+                    Text::label(label).single_line(true).alignment(TextAlignment::Center)
+                        .accessibility_hidden(true).color(theme.colors.text_primary)
+                        .paint(Rect::new(x + theme.spacing.medium, y + (height - font_height).max(0.0) * 0.5,
+                            (width - theme.spacing.medium * 2.0).max(0.0), height.min(font_height)), context);
+                }
+            }
             return;
         }
         let layout = self.resolved_frames(bounds);
@@ -996,4 +1030,72 @@ mod tests {
             Some("builtin.network")
         );
     }
+}
+
+
+fn focus_feedback_label(state: &SystemBarState) -> Option<String> {
+    use appcore::localization::Language;
+    use mochios_viewkit_gpu_protocol::accessibility_focus as focus;
+
+    let feedback = state.focus_feedback.as_ref()?;
+    let language = state.interface_language.unwrap_or(Language::English);
+    let role = match feedback.role {
+        focus::Role::Control => language.text("Control", "操作部品"),
+        focus::Role::Button => language.text("Button", "ボタン"),
+        focus::Role::Checkbox => language.text("Checkbox", "チェックボックス"),
+        focus::Role::ComboBox => language.text("Combo box", "コンボボックス"),
+        focus::Role::MenuItem => language.text("Menu item", "メニュー項目"),
+        focus::Role::ListItem | focus::Role::TreeItem => language.text("Item", "項目"),
+        focus::Role::RadioButton => language.text("Radio button", "ラジオボタン"),
+        focus::Role::Slider => language.text("Slider", "スライダー"),
+        focus::Role::Switch => language.text("Switch", "スイッチ"),
+        focus::Role::Tab => language.text("Tab", "タブ"),
+        focus::Role::TextField => language.text("Text field", "テキスト入力欄"),
+        focus::Role::SpinButton => language.text("Number field", "数値入力欄"),
+    };
+    let mut description = if feedback.label.is_empty() { role.to_owned() } else {
+        format!("{} · {role}", feedback.label)
+    };
+    if feedback.flags & focus::CHECKABLE != 0 {
+        let state = if feedback.flags & focus::CHECKED != 0 {
+            language.text("On", "オン")
+        } else {
+            language.text("Off", "オフ")
+        };
+        description.push_str(" · ");
+        description.push_str(state);
+    }
+    if feedback.flags & focus::SELECTED != 0 {
+        description.push_str(language.text(" · Selected", " · 選択中"));
+    }
+    if feedback.flags & focus::EXPANDABLE != 0 {
+        description.push_str(if feedback.flags & focus::EXPANDED != 0 {
+            language.text(" · Expanded", " · 展開済み")
+        } else {
+            language.text(" · Collapsed", " · 折りたたみ")
+        });
+    }
+    if feedback.flags & focus::INVALID != 0 {
+        description.push_str(language.text(" · Invalid", " · 入力にエラー"));
+    }
+    Some(description)
+}
+
+#[cfg(test)]
+#[test]
+fn focus_feedback_describes_a_control_and_its_state_in_the_current_language() {
+    use appcore::localization::Language;
+    use mochios_viewkit_gpu_protocol::accessibility_focus as focus;
+
+    assert!(focus_feedback_label(&SystemBarState::default()).is_none());
+    let mut state = SystemBarState {
+        focus_feedback: Some(crate::platform::FocusFeedback {
+            role: focus::Role::Switch, flags: focus::ENABLED | focus::CHECKABLE | focus::CHECKED,
+            label: "Wi-Fi".into(),
+        }),
+        ..SystemBarState::default()
+    };
+    assert_eq!(focus_feedback_label(&state).as_deref(), Some("Wi-Fi · Switch · On"));
+    state.interface_language = Some(Language::Japanese);
+    assert_eq!(focus_feedback_label(&state).as_deref(), Some("Wi-Fi · スイッチ · オン"));
 }

@@ -10,8 +10,10 @@ AppCore lifecycle as `mmake ui`. It does not build a separate OS image. Desktop
 presentation remains the default. Tablet preview fills the host monitor; the
 desktop preview retains its existing window behavior. Binder selects its root once at startup with
 `--shell-mode=desktop|tablet`, or `BINDER_SHELL_MODE` when no command line mode
-is given. The command line takes precedence; automatic device selection belongs
-at this same entry point.
+is given. On mochiOS, Binder can also read
+`/var/config/applications/org.mochios.binder/shell.conf`. Set `mode=tablet`
+for tablet presentation at the next sign-in. Desktop is the default. Command
+line and environment overrides take precedence over the saved layout.
 
 Tablet presentation provides a continuous home canvas with half-viewport snaps,
 a fixed vertical Dock, searchable application drawer, the existing notification

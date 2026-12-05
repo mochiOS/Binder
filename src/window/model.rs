@@ -316,13 +316,14 @@ impl DesktopWindows {
         id
     }
 
-    pub fn open_launch_failure(&mut self) -> WindowId {
-        if let Some(id) = self
+    pub fn open_launch_failure(&mut self, title: &str) -> WindowId {
+        if let Some(window) = self
             .windows
-            .iter()
+            .iter_mut()
             .find(|window| window.renderer == apps::LAUNCH_FAILURE_ENTRY)
-            .map(|window| window.id)
         {
+            window.title = title.to_owned();
+            let id = window.id;
             self.focus(id);
             return id;
         }
@@ -330,7 +331,7 @@ impl DesktopWindows {
         let id = self.allocate_id();
         self.windows.push(DesktopWindow {
             id,
-            title: String::from("Unable to Open Application"),
+            title: title.to_owned(),
             frame: Rect::new(430.0, 240.0, 420.0, 250.0),
             resizable: false,
             minimized: false,
@@ -1005,9 +1006,10 @@ mod tests {
     fn launch_failure_window_is_reused_and_focused() {
         let mut desktop = DesktopWindows::default();
 
-        let first = desktop.open_launch_failure();
+        let first = desktop.open_launch_failure("Unable to Open Application");
         desktop.minimize(first);
-        let second = desktop.open_launch_failure();
+        let second = desktop.open_launch_failure("アプリを開けません");
+        assert_eq!(desktop.windows.iter().find(|window| window.id == second).unwrap().title, "アプリを開けません");
 
         assert_eq!(first, second);
         assert_eq!(desktop.focused, Some(first));

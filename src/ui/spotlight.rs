@@ -24,6 +24,7 @@ pub(crate) struct SpotlightState {
     open: bool,
     search: TextFieldInteractionState,
     selected: usize,
+    pressed_result: Option<SearchResult>,
     first_visible: usize,
     ignore_next_space: bool,
     file_index: FileIndex,
@@ -52,6 +53,7 @@ impl Default for SpotlightState {
             open: false,
             search: TextFieldInteractionState::new(),
             selected: 0,
+            pressed_result: None,
             first_visible: 0,
             ignore_next_space: false,
             file_index: FileIndex::default(),
@@ -85,7 +87,7 @@ impl SpotlightState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum SearchAction {
     Application(AppInfo),
     Settings,
@@ -94,7 +96,7 @@ enum SearchAction {
     Calculation(String),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct SearchResult {
     title: String,
     subtitle: String,
@@ -133,7 +135,6 @@ pub(crate) struct SpotlightLayer<C> {
     notification_center_open: State<bool>,
     app_library_open: State<bool>,
     hovered: Cell<Option<usize>>,
-    pressed: Cell<Option<usize>>,
     icon_cache: super::app_icon::AppIcons,
     language: Language,
 }
@@ -162,7 +163,6 @@ impl<C: View> SpotlightLayer<C> {
             notification_center_open,
             app_library_open,
             hovered: Cell::new(None),
-            pressed: Cell::new(None),
             icon_cache: super::app_icon::AppIcons::default(),
             language: Language::English,
         }
@@ -192,12 +192,12 @@ impl<C: View> SpotlightLayer<C> {
             state.selected = 0;
             state.first_visible = 0;
             state.ignore_next_space = true;
+            state.pressed_result = None;
         }
         if let Err(error) = SpotlightState::request_file_index(&self.state, index_home_files) {
             eprintln!("Spotlight file search could not start: {error}");
         }
         self.hovered.set(None);
-        self.pressed.set(None);
     }
 
     fn close(&self, context: &mut EventContext<'_>) {
@@ -212,8 +212,8 @@ impl<C: View> SpotlightLayer<C> {
         state.selected = 0;
         state.first_visible = 0;
         state.ignore_next_space = false;
+        state.pressed_result = None;
         self.hovered.set(None);
-        self.pressed.set(None);
     }
 
     fn results(&self) -> Vec<SearchResult> {
@@ -550,7 +550,7 @@ impl<C: View> View for SpotlightLayer<C> {
                     (state.selected + 1).min(results.len().saturating_sub(1))
                 };
                 self.hovered.set(None);
-                self.pressed.set(None);
+                state.pressed_result = None;
             }
             ViewEvent::PointerMoved { position } => {
                 self.hovered
@@ -566,6 +566,7 @@ impl<C: View> View for SpotlightLayer<C> {
                 position,
                 button: PointerButton::Primary,
             } => {
+                self.state.borrow_mut().pressed_result = None;
                 if !panel.contains_rounded(
                     Theme::current().card.radius.resolve(
                         &Theme::current().radius,
@@ -578,10 +579,10 @@ impl<C: View> View for SpotlightLayer<C> {
                 } else if search.contains(*position) {
                     forward_to_search = true;
                 } else {
-                    self.pressed
-                        .set(layout.hit(*position));
-                    if let Some(index) = self.pressed.get() {
-                        self.state.borrow_mut().selected = index;
+                    if let Some(index) = layout.hit(*position) {
+                        let mut state = self.state.borrow_mut();
+                        state.selected = index;
+                        state.pressed_result = Some(results[index].clone());
                     }
                 }
             }
@@ -592,11 +593,10 @@ impl<C: View> View for SpotlightLayer<C> {
                 if search.contains(*position) {
                     forward_to_search = true;
                 }
-                let released = layout.hit(*position);
-                let pressed = self.pressed.replace(None);
-                if pressed.is_some()
-                    && pressed == released
-                    && let Some(result) = released.and_then(|index| results.get(index)).cloned()
+                let pressed = self.state.borrow_mut().pressed_result.take();
+                let released = layout.hit(*position).and_then(|index| results.get(index));
+                if let Some(result) = pressed
+                    && released == Some(&result)
                 {
                     self.activate(result, context);
                     return EventResult::Consumed;
@@ -624,7 +624,7 @@ impl<C: View> View for SpotlightLayer<C> {
                 state.selected = 0;
                 state.first_visible = 0;
                 self.hovered.set(None);
-                self.pressed.set(None);
+                state.pressed_result = None;
             }
         }
         context.request_redraw();
@@ -1070,6 +1070,55 @@ mod tests {
         assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::Launch(app)
             if app.bundle_id == "org.mochios.edit"));
         finish.send(()).unwrap();
+    }
+
+    #[test]
+    fn spotlight_pointer_release_requires_the_same_result_across_updates() {
+        use super::super::app_library::{PendingActivationStep, PendingAppActivation};
+
+        let app = |name: &str, id: &str| AppInfo {
+            name: name.into(), bundle_id: id.into(), root: PathBuf::new(),
+            version: String::new(), developer: String::new(), entry: String::new(),
+            description: String::new(), icon: None, resources: Vec::new(),
+        };
+        let edit = app("Edit", "org.mochios.edit");
+        let calculator = app("Calculator", "org.mochios.calculator");
+        let state = Rc::new(RefCell::new(SpotlightState {
+            open: true,
+            ..SpotlightState::default()
+        }));
+        let apps = State::new(vec![edit.clone()]);
+        let activation = Rc::new(RefCell::new(PendingAppActivation::default()));
+        let layer = || SpotlightLayer::new(
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)),
+            apps.clone(), activation.clone(),
+            State::new(false), State::new(false), State::new(false), State::new(false),
+        );
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut events = EventContext::new(&theme, &theme.typography, &mut text);
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let before = layer();
+        let results = before.results();
+        let layout = before.result_layout(bounds, &results, &mut events.measure_context());
+        let first = layout.rows[0].bounds;
+        let position = Point::new(first.origin.x + first.size.width / 2.0,
+                                  first.origin.y + first.size.height / 2.0);
+        let press = ViewEvent::PointerPressed { position, button: PointerButton::Primary };
+        let release = ViewEvent::PointerReleased { position, button: PointerButton::Primary };
+
+        before.handle_event(bounds, &press, &mut events);
+        apps.set(vec![calculator, edit.clone()]);
+        layer().handle_event(bounds, &release, &mut events);
+        assert!(state.borrow().open);
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::Idle));
+
+        apps.set(vec![edit.clone()]);
+        layer().handle_event(bounds, &press, &mut events);
+        layer().handle_event(bounds, &release, &mut events);
+        assert!(!state.borrow().open);
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::PresentClosedFrame));
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::Launch(app) if app == edit));
     }
 
     #[test]

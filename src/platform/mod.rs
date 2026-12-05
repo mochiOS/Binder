@@ -244,10 +244,18 @@ pub struct BatteryState {
     pub percentage: u8,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FocusFeedback {
+    pub role: mochios_viewkit_gpu_protocol::accessibility_focus::Role,
+    pub flags: u8,
+    pub label: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemBarState {
     pub clock: ClockState,
     pub interface_language: Option<Language>,
+    pub focus_feedback: Option<FocusFeedback>,
     pub japanese_input: bool,
     pub notifications: NotificationState,
     pub network: NetworkState,

@@ -209,7 +209,9 @@ pub(crate) fn view(
         language,
     );
     let root =
-        super::popup_menu::PopupMenu::new(root, os_menu, menu_open.clone(), menu_interaction);
+        super::popup_menu::PopupMenu::new(
+            root, os_menu, menu_open.clone(), control_center_open.clone(), menu_interaction,
+        );
     let root = super::spotlight::SpotlightLayer::new(
         root,
         spotlight,

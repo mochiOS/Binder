@@ -1,73 +1,91 @@
-use std::cell::Cell;
-use std::rc::Rc;
-
 use crate::platform::{AppInfo, PlatformError};
 use crate::window::{DesktopWindows, WindowId};
+use appcore::localization::Language;
 use viewkit::{
     event::{EventContext, EventResult, ViewEvent},
-    platform::PointerButton,
     prelude::*,
     view::{Constraints, MeasureContext, PaintContext},
 };
 
 #[derive(Clone)]
 pub(crate) struct LaunchFailureWindowState {
-    app_name: String,
-    message: String,
-    guidance: String,
-    detail: String,
-    button_hovered: Rc<Cell<bool>>,
-    button_pressed: Rc<Cell<bool>>,
+    language: Language,
+    heading: String,
+    reason: &'static str,
+    guidance: &'static str,
+    code: Option<u64>,
+    dismiss: ButtonInteractionState,
+    scroll: ScrollState,
 }
 
 impl LaunchFailureWindowState {
     pub(crate) fn new(app: &AppInfo, error: PlatformError) -> Self {
-        let (message, guidance, detail) = match error {
-            PlatformError::ProcessLaunchRejected { errno: 1 } | PlatformError::PermissionDenied => {
-                (
-                    "mochiOS blocked this app.",
-                    "Its requested capabilities are not permitted by system policy.",
-                    "Capability policy rejected the launch (error 1).".to_string(),
-                )
-            }
-            PlatformError::ProcessLaunchRejected { errno: 2 } => (
-                "mochiOS could not find a required file.",
-                "Reinstall the app or check its package contents.",
-                "Capability policy rejected the launch (error 2).".to_string(),
+        Self::for_error(&app.name, Some(error), Language::current())
+    }
+
+    fn for_error(app: &str, error: Option<PlatformError>, language: Language) -> Self {
+        let code = match error {
+            Some(PlatformError::ProcessLaunchRejected { errno }) => Some(errno),
+            Some(PlatformError::PermissionDenied) => Some(1),
+            _ => None,
+        };
+        let (reason, guidance) = match code {
+            Some(1) => (
+                language.text(
+                    "System policy blocked this application.",
+                    "システムの設定により、このアプリを開けません。",
+                ),
+                language.text(
+                    "Ask your administrator to check the app’s permissions.",
+                    "アプリの権限について、管理者に確認してください。",
+                ),
             ),
-            PlatformError::ProcessLaunchRejected { errno } => (
-                "mochiOS blocked this app.",
-                "Check the app's capabilities or ask an administrator.",
-                format!("Capability policy rejected the launch (error {errno})."),
+            Some(2) => (
+                language.text(
+                    "A file required by the application is missing.",
+                    "アプリの起動に必要なファイルが見つかりません。",
+                ),
+                language.text(
+                    "Reinstall the application and try again.",
+                    "アプリを再インストールしてから、もう一度開いてください。",
+                ),
             ),
             _ => (
-                "The app could not be started.",
-                "Check its installation and permissions, then try again.",
-                "Application launch failed.".to_string(),
+                language.text(
+                    "The application could not start.",
+                    "アプリを起動できませんでした。",
+                ),
+                language.text(
+                    "Check that the application is installed correctly and try again.",
+                    "アプリが正しくインストールされていることを確認して、もう一度開いてください。",
+                ),
             ),
         };
-
+        let heading = match language {
+            Language::English => format!("Could not open {app}"),
+            Language::Japanese => format!("「{app}」を開けません"),
+        };
         Self {
-            app_name: app.name.clone(),
-            message: message.to_string(),
-            guidance: guidance.to_string(),
-            detail,
-            button_hovered: Rc::new(Cell::new(false)),
-            button_pressed: Rc::new(Cell::new(false)),
+            language,
+            heading,
+            reason,
+            guidance,
+            code,
+            dismiss: ButtonInteractionState::new(),
+            scroll: ScrollState::new(),
         }
+    }
+
+    pub(crate) fn window_title(&self) -> &'static str {
+        self.language
+            .text("Unable to Open Application", "アプリを開けません")
     }
 }
 
 impl Default for LaunchFailureWindowState {
     fn default() -> Self {
-        Self {
-            app_name: String::from("Application"),
-            message: String::from("The app could not be started."),
-            guidance: String::from("Check its installation and permissions, then try again."),
-            detail: String::from("Application launch failed."),
-            button_hovered: Rc::new(Cell::new(false)),
-            button_pressed: Rc::new(Cell::new(false)),
-        }
+        let language = Language::current();
+        Self::for_error(language.text("the application", "アプリ"), None, language)
     }
 }
 
@@ -90,100 +108,73 @@ struct LaunchFailureView {
 }
 
 impl LaunchFailureView {
-    fn button_bounds(bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.origin.x + bounds.size.width - 104.0,
-            bounds.origin.y + bounds.size.height - 48.0,
-            80.0,
-            32.0,
+    fn dialog(&self, theme: &Theme) -> impl View + use<> {
+        let state = &self.state;
+        let mut message = VStack::new()
+            .alignment(StackAlignment::Stretch)
+            .gap(StackGap::Small)
+            .child(
+                HStack::new()
+                    .alignment(StackAlignment::Center)
+                    .gap(StackGap::Small)
+                    .child(
+                        Icon::new(SymbolName::Error)
+                            .size(theme.layout.compact_icon_size)
+                            .color(theme.shell.alert),
+                    )
+                    .child(
+                        Text::styled(&state.heading, TextRole::TitleSmall)
+                            .layout()
+                            .flex_grow(1.0),
+                    ),
+            )
+            .child(Text::body(state.reason))
+            .child(Text::body(state.guidance).tone(TextTone::Secondary));
+        if let Some(code) = state.code {
+            let detail = match state.language {
+                Language::English => format!("Error code {code}"),
+                Language::Japanese => format!("エラーコード {code}"),
+            };
+            message = message.child(Text::caption(detail).tone(TextTone::Secondary));
+        }
+        let confirm = self.windows.clone();
+        let dismiss = self.windows.clone();
+        let id = self.window_id;
+        let button = Button::with_interaction_and_label(
+            state.dismiss.clone(),
+            state.language.text("Close", "閉じる"),
         )
-    }
-
-    fn close(&self, bounds: Rect, context: &mut EventContext<'_>) {
-        self.state.button_hovered.set(false);
-        self.state.button_pressed.set(false);
-        self.windows.update(|desktop| desktop.close(self.window_id));
-        context.request_redraw_in(bounds.expanded(24.0));
+        .style(ButtonStyle::Primary)
+        .on_click(move || confirm.update(|desktop| desktop.close(id)));
+        Dialog::new()
+            .accessibility_label(state.heading.clone())
+            .content(
+                VStack::new()
+                    .alignment(StackAlignment::Stretch)
+                    .gap(StackGap::Small)
+                    .child(
+                        Scroll::new(state.scroll.clone())
+                            .content(message)
+                            .layout()
+                            .flex_grow(1.0),
+                    )
+                    .child(
+                        HStack::new()
+                            .distribution(StackDistribution::End)
+                            .child(button),
+                    ),
+            )
+            .on_dismiss(move || dismiss.update(|desktop| desktop.close(id)))
     }
 }
 
 impl View for LaunchFailureView {
-    fn measure(&self, constraints: Constraints, _context: &mut MeasureContext<'_>) -> Size {
-        constraints.constrain(Size::new(420.0, 210.0))
+    fn measure(&self, constraints: Constraints, context: &mut MeasureContext<'_>) -> Size {
+        self.dialog(context.theme).measure(constraints, context)
     }
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        let mut dialog = AccessibilityNode::new(AccessibilityRole::Dialog, bounds);
-        dialog.label = Some(format!("{} could not be opened", self.state.app_name));
-        context.record_accessibility(dialog);
-
-        let icon = Rect::new(bounds.origin.x + 24.0, bounds.origin.y + 28.0, 42.0, 42.0);
-        Icon::new(SymbolName::Error)
-            .size(icon.size.width)
-            .color(Theme::current().shell.alert)
-            .paint(icon, context);
-
-        let text_x = bounds.origin.x + 82.0;
-        let text_width = (bounds.size.width - 106.0).max(0.0);
-        Text::styled(
-            format!("{} could not be opened", self.state.app_name),
-            TextRole::TitleSmall,
-        )
-        .color(Theme::current().shell.control)
-        .paint(
-            Rect::new(text_x, bounds.origin.y + 24.0, text_width, 24.0),
-            context,
-        );
-        Text::styled(self.state.message.clone(), TextRole::Label)
-            .color(Theme::current().shell.secondary_text)
-            .paint(
-                Rect::new(text_x, bounds.origin.y + 55.0, text_width, 20.0),
-                context,
-            );
-        Text::styled(self.state.guidance.clone(), TextRole::Caption)
-            .color(Theme::current().shell.secondary_text)
-            .paint(
-                Rect::new(text_x, bounds.origin.y + 78.0, text_width, 18.0),
-                context,
-            );
-        Text::styled(self.state.detail.clone(), TextRole::Caption)
-            .color(Theme::current().shell.tertiary_text)
-            .paint(
-                Rect::new(text_x, bounds.origin.y + 104.0, text_width, 17.0),
-                context,
-            );
-
-        let button = Self::button_bounds(bounds);
-        let mut button_node = AccessibilityNode::new(AccessibilityRole::Button, button);
-        button_node.label = Some(String::from("OK"));
-        button_node.focusable = true;
-        context.record_accessibility(button_node);
-        let button_color = if self.state.button_pressed.get() {
-            Theme::current().shell.action_pressed
-        } else if self.state.button_hovered.get() {
-            Theme::current().shell.action_hover
-        } else {
-            Theme::current().shell.action
-        };
-        Rectangle::new()
-            .color(RectangleColor::Custom(button_color))
-            .radius(CornerRadius::Custom(7.0))
-            .paint(button, context);
-        let button_label_style = Theme::current().typography.style(TextRole::Label);
-        Text::styled("OK", TextRole::Label)
-            .accessibility_hidden(true)
-            .weight(650)
-            .alignment(TextAlignment::Center)
-            .color(Theme::current().shell.inverse_text)
-            .paint(
-                Rect::new(
-                    button.origin.x,
-                    button.origin.y + (button.size.height - button_label_style.line_height) / 2.0,
-                    button.size.width,
-                    button_label_style.line_height,
-                ),
-                context,
-            );
+        self.dialog(context.theme).paint(bounds, context);
     }
 
     fn handle_event(
@@ -192,49 +183,88 @@ impl View for LaunchFailureView {
         event: &ViewEvent,
         context: &mut EventContext<'_>,
     ) -> EventResult {
-        let button = Self::button_bounds(bounds);
-        match event {
-            ViewEvent::KeyPressed { key, .. } if matches!(key, Key::Enter | Key::Escape) => {
-                self.close(bounds, context);
-                EventResult::Consumed
+        if matches!(
+            event,
+            ViewEvent::KeyPressed {
+                key: Key::Enter,
+                ..
             }
-            ViewEvent::PointerMoved { position } => {
-                let hovered = button.contains_rounded(7.0, *position);
-                if self.state.button_hovered.replace(hovered) != hovered {
-                    context.request_redraw_in(button.expanded(4.0));
-                }
-                EventResult::Consumed
+        ) {
+            self.windows.update(|desktop| desktop.close(self.window_id));
+            context.request_redraw_in(bounds.expanded(24.0));
+            return EventResult::Consumed;
+        }
+        self.dialog(context.theme())
+            .handle_event(bounds, event, context);
+        EventResult::Consumed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viewkit::{
+        draw_command::{DisplayList, DrawCommand},
+        platform::PointerButton,
+        typography::TextMeasurer,
+    };
+
+    #[test]
+    fn long_localized_launch_errors_keep_the_close_button_visible_and_operable() {
+        for (language, theme, label) in [
+            (Language::English, Theme::LIGHT, "Close"),
+            (Language::Japanese, Theme::DARK, "閉じる"),
+        ] {
+            let state = LaunchFailureWindowState::for_error(
+                "Desktop Workspace Calendar and Scheduling "
+                    .repeat(5)
+                    .as_str(),
+                Some(PlatformError::ProcessLaunchRejected { errno: 2 }),
+                language,
+            );
+            let mut desktop = DesktopWindows::default();
+            let id = desktop.open_launch_failure(state.window_title());
+            let windows = State::new(desktop);
+            let view = view(state, id, windows.clone());
+            let bounds = Rect::new(0.0, 0.0, 300.0, 188.0);
+            let mut text = TextMeasurer::new();
+            let mut list = DisplayList::new();
+            view.paint(
+                bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+            );
+            let button_label = list
+                .commands()
+                .iter()
+                .find_map(|command| match command {
+                    DrawCommand::DrawText { command } if command.text == label => {
+                        Some(command.bounds)
+                    }
+                    _ => None,
+                })
+                .expect("visible close button");
+            let center = Point::new(
+                button_label.origin.x + button_label.size.width / 2.0,
+                button_label.origin.y + button_label.size.height / 2.0,
+            );
+            assert!(bounds.contains(center), "{language:?} {button_label:?}");
+            let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+            for event in [
+                ViewEvent::PointerPressed {
+                    position: center,
+                    button: PointerButton::Primary,
+                },
+                ViewEvent::PointerReleased {
+                    position: center,
+                    button: PointerButton::Primary,
+                },
+            ] {
+                assert!(
+                    view.handle_event(bounds, &event, &mut context)
+                        .is_consumed()
+                );
             }
-            ViewEvent::PointerPressed {
-                position,
-                button: PointerButton::Primary,
-            } if button.contains_rounded(7.0, *position) => {
-                self.state.button_pressed.set(true);
-                context.request_redraw_in(button.expanded(4.0));
-                EventResult::Consumed
-            }
-            ViewEvent::PointerReleased {
-                position,
-                button: PointerButton::Primary,
-            } => {
-                let activate = self.state.button_pressed.replace(false)
-                    && button.contains_rounded(7.0, *position);
-                if activate {
-                    self.close(bounds, context);
-                } else {
-                    context.request_redraw_in(button.expanded(4.0));
-                }
-                EventResult::Consumed
-            }
-            ViewEvent::PointerLeft | ViewEvent::FocusChanged { focused: false } => {
-                let changed = self.state.button_hovered.replace(false)
-                    || self.state.button_pressed.replace(false);
-                if changed {
-                    context.request_redraw_in(button.expanded(4.0));
-                }
-                EventResult::Consumed
-            }
-            _ => EventResult::Consumed,
+            assert!(windows.get().windows.iter().all(|window| window.id != id));
         }
     }
 }

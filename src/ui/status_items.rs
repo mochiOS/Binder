@@ -1,7 +1,7 @@
 //! One AppCore registry feeds menu entries, pinned icons and customization.
 use crate::platform::AppInfo;
 use appcore::{
-    ApplicationStatusAction, StatusItem, StatusItemAction, StatusItemRegistry, SystemStatusItem,
+    localization::Language, ApplicationStatusAction, StatusItem, StatusItemAction, StatusItemRegistry, SystemStatusItem,
 };
 use std::cell::RefCell;
 use std::fs;
@@ -29,6 +29,18 @@ pub(crate) struct Item {
     pub(crate) default_placement: appcore::StatusItemPlacement,
     pub(crate) source: String,
     registration: StatusItem,
+}
+
+impl Item {
+    pub(crate) fn title(&self, language: Language) -> &str {
+        match &self.action {
+            ItemAction::ToggleInput => language.text("Input Method", "入力方式"),
+            ItemAction::ShowNotifications => language.text("Notifications", "通知"),
+            ItemAction::ShowBattery => language.text("Battery", "バッテリー"),
+            ItemAction::ShowNetwork => "Wi-Fi",
+            _ => &self.title,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -195,6 +207,15 @@ fn valid_local_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn display_names_follow_the_interface_language_without_changing_registration() {
+        let items = catalog(&[]);
+        let notifications = items.iter().find(|item| item.id == "builtin.notifications").unwrap();
+        assert_eq!(notifications.title(Language::Japanese), "通知");
+        assert_eq!(notifications.title(Language::English), "Notifications");
+        assert_eq!(notifications.registration.title(), "Notifications");
+    }
+
     #[test]
     fn builtins_are_registered_through_appcore_and_keep_vk_assets() {
         let items = catalog(&[]);

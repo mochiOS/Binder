@@ -14,7 +14,7 @@ use viewkit::view::PaintContext;
 use crate::platform::{NativeWindow, ProcessId, RemoteWindowId};
 use crate::ui::window_decoration::{TITLE_BAR_HEIGHT as VIEW_TITLE_BAR_HEIGHT, WindowDecoration};
 use crate::window::{WindowControl, WindowInteraction};
-use mochios_viewkit_gpu_protocol::window_management as wm;
+use mochios_viewkit_gpu_protocol::{accessibility_focus as accessibility, window_management as wm};
 
 const COMPOSITOR_SERVICE_NAME: &str = "compositor.service";
 const OP_ATTACH_BUFFER: u32 = 2;
@@ -261,6 +261,24 @@ impl DecorationManager {
         let bytes = unsafe { std::slice::from_raw_parts(mapping.address() as *const u8, length) };
         let (width, height, pixels) = wm::preview_image(bytes)?;
         viewkit::image::ImageData::from_rgba8(width, height, pixels).ok()
+    }
+
+    pub(super) fn accessibility_focus(&self) -> Result<Option<crate::platform::FocusFeedback>, DecorationError> {
+        let mut reply = [0; accessibility::MAX_MESSAGE];
+        let request = accessibility::query();
+        let message = syscall_result(syscall::call5(
+            syscall::SyscallNumber::IpcCall, self.compositor, request.as_ptr() as u64,
+            request.len() as u64, reply.as_mut_ptr() as u64, reply.len() as u64,
+        ))?;
+        let length = (message & 0xffff_ffff) as usize;
+        let (status, focus) = accessibility::read_reply(reply.get(..length).ok_or(DecorationError(5))?)
+            .ok_or(DecorationError(5))?;
+        if status != 0 {
+            return Err(DecorationError(status.into()));
+        }
+        Ok(focus.map(|(_, focus)| crate::platform::FocusFeedback {
+            role: focus.role, flags: focus.flags, label: focus.label.to_owned(),
+        }))
     }
 
     pub(super) fn snapshot(&mut self) -> Result<Option<Vec<NativeWindow>>, DecorationError> {

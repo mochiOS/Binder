@@ -53,6 +53,8 @@ pub struct MochiOsPlatform {
     system_bar: SystemBarState,
     #[cfg(target_os = "mochios")]
     interface_language: State<Option<appcore::localization::Language>>,
+    #[cfg(target_os = "mochios")]
+    focus_feedback_enabled: bool,
     #[cfg(not(target_os = "mochios"))]
     apps: Vec<AppInfo>,
     #[cfg(target_os = "mochios")]
@@ -98,6 +100,8 @@ impl MochiOsPlatform {
             system_bar: SystemBarState::default(),
             #[cfg(target_os = "mochios")]
             interface_language: State::new(None),
+            #[cfg(target_os = "mochios")]
+            focus_feedback_enabled: false,
             input_mode: viewkit::environment::InputMode::Pointer,
             #[cfg(not(target_os = "mochios"))]
             apps: read_apps(),
@@ -825,6 +829,7 @@ impl DesktopPlatform for MochiOsPlatform {
     fn reload_appearance(&mut self) -> Result<bool, PlatformError> {
         #[cfg(target_os = "mochios")]
         {
+            self.focus_feedback_enabled = read_focus_feedback_preference();
             if let Some(manager) = self.decoration_manager.as_mut() {
                 manager.redraw_for_appearance().map_err(|_| PlatformError::TransportFailure)?;
             }
@@ -833,7 +838,8 @@ impl DesktopPlatform for MochiOsPlatform {
                     .reload()
                     .map_err(|_| PlatformError::TransportFailure)?;
             }
-            return Ok(false);
+            let cleared = !self.focus_feedback_enabled && self.system_bar.focus_feedback.take().is_some();
+            return Ok(cleared);
         }
         #[cfg(not(target_os = "mochios"))]
         {
@@ -1060,6 +1066,7 @@ impl DesktopPlatform for MochiOsPlatform {
         #[cfg(target_os = "mochios")]
         if !self.decoration_connect_attempted {
             self.decoration_connect_attempted = true;
+            self.focus_feedback_enabled = read_focus_feedback_preference();
             match decoration::DecorationManager::connect() {
                 Ok(manager) => self.decoration_manager = Some(manager),
                 Err(error) => eprintln!("Binder decoration manager unavailable: {error}"),
@@ -1106,7 +1113,24 @@ impl DesktopPlatform for MochiOsPlatform {
         #[cfg(not(target_os = "mochios"))]
         let workspace_changed = false;
 
+        #[cfg(target_os = "mochios")]
+        let focus_changed = {
+            let focus = if self.focus_feedback_enabled {
+                self.decoration_manager.as_ref().and_then(|manager| manager.accessibility_focus().ok().flatten())
+            } else {
+                None
+            };
+            let changed = self.system_bar.focus_feedback != focus;
+            if changed {
+                self.system_bar.focus_feedback = focus;
+            }
+            changed
+        };
+        #[cfg(not(target_os = "mochios"))]
+        let focus_changed = false;
+
         Ok(children_changed
+            || focus_changed
             || clock_changed
             || language_changed
             || input_method_changed
@@ -2069,4 +2093,32 @@ mod tests {
         assert!(platform.process_for_bundle("org.mochios.files").is_some());
         assert_eq!(platform.exited_processes, vec![ProcessId(0x4000_0000)]);
     }
+}
+
+
+#[cfg(target_os = "mochios")]
+fn read_focus_feedback_preference() -> bool {
+    use std::io::Read;
+
+    const MAX_BYTES: u64 = 16 * 1024;
+    let mut config = String::new();
+    std::fs::File::open("/var/config/appearance/settings.conf")
+        .is_ok_and(|file| file.take(MAX_BYTES + 1).read_to_string(&mut config).is_ok())
+        && config.len() as u64 <= MAX_BYTES
+        && focus_feedback_preference(&config)
+}
+
+#[cfg(any(test, target_os = "mochios"))]
+fn focus_feedback_preference(config: &str) -> bool {
+    config.lines().rev().filter_map(|line| line.split_once('='))
+        .find(|(key, _)| key.trim() == "show_focus_feedback")
+        .is_some_and(|(_, value)| value.trim() == "true")
+}
+
+#[cfg(test)]
+#[test]
+fn focus_feedback_is_disabled_without_explicit_opt_in() {
+    assert!(!focus_feedback_preference("font_size=24"));
+    assert!(focus_feedback_preference("show_focus_feedback=true\n"));
+    assert!(!focus_feedback_preference("show_focus_feedback=true\nshow_focus_feedback=false"));
 }

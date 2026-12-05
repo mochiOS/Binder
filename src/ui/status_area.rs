@@ -264,8 +264,12 @@ impl<C: View> StatusAreaLayer<C> {
     ) -> EventResult {
         self.interaction.context_part.set(part);
         let always = self.preferences.borrow().always_show_status();
+        let language = self.bar.language();
         let mut menu = Menu::new();
-        for (value, title) in [(true, "Always show"), (false, "Hide when windows overlap")] {
+        for (value, title) in [
+            (true, language.text("Always show", "常に表示")),
+            (false, language.text("Hide when windows overlap", "ウィンドウが重なると隠す")),
+        ] {
             let preferences = self.preferences.clone();
             menu = menu.item(
                 MenuItem::new(if value == always {
@@ -323,11 +327,14 @@ impl<C: View> View for StatusAreaLayer<C> {
                 context.with_presentation(transform, visible, |context| {
                     self.bar.paint_part(part, Self::strip(bounds), context)
                 });
-                if part == 1 && visible {
-                    if let Some(region) = transform
-                        .rect(self.bar.menu_click_region(Self::strip(bounds)))
-                        .intersection(bounds)
-                    {
+                if visible {
+                    let strip = Self::strip(bounds);
+                    let target = if part == 0 {
+                        self.bar.logo_click_region(strip)
+                    } else {
+                        self.bar.menu_click_region(strip)
+                    };
+                    if let Some(region) = transform.rect(target).intersection(bounds) {
                         context.display_list.add_input_region(region);
                     }
                 }
@@ -688,6 +695,28 @@ mod tests {
             assert!(state.get(), "menu must open after a complete click");
             state.set(false);
         }
+    }
+
+    #[test]
+    fn the_logo_reserves_its_hit_area_only_while_revealed() {
+        let layer = layer();
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let mut theme = Theme::MATERIAL_LIGHT;
+        theme.motion = theme.motion.reduced();
+        overlap(&layer);
+        let expected = layer.bar.logo_click_region(StatusAreaLayer::<WindowProbe>::strip(bounds));
+        let mut text = TextMeasurer::new();
+        let mut list = DisplayList::new();
+        let mut paint_hits = || {
+            list.clear();
+            layer.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text));
+            list.input_regions().to_vec()
+        };
+        assert!(!paint_hits().contains(&expected));
+        layer.update_hover(bounds, Some(Point::new(27.0, 4.0)));
+        assert!(paint_hits().contains(&expected));
+        layer.update_hover(bounds, None);
+        assert!(!paint_hits().contains(&expected));
     }
 
     #[test]

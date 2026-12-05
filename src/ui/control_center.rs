@@ -1,4 +1,5 @@
 use super::desktop_metrics as metrics;
+use appcore::localization::Language;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -104,6 +105,7 @@ pub(crate) struct ControlCenterInteraction {
     volume_interaction: SliderInteractionState,
     detail: State<Option<ControlCenterDetail>>,
     network_enabled: State<bool>,
+    network_interaction: SwitchInteractionState,
 }
 impl Default for ControlCenterInteraction {
     fn default() -> Self {
@@ -126,6 +128,7 @@ impl Default for ControlCenterInteraction {
             volume_interaction: SliderInteractionState::new(),
             detail: State::new(None),
             network_enabled: State::new(false),
+            network_interaction: SwitchInteractionState::new(),
         }
     }
 }
@@ -146,7 +149,7 @@ pub(crate) struct ControlCenterLayer<C> {
     volume_interaction: SliderInteractionState,
     detail: State<Option<ControlCenterDetail>>,
     network_enabled: State<bool>,
-    network_switch: Switch,
+    network_interaction: SwitchInteractionState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +182,7 @@ impl<C: View> ControlCenterLayer<C> {
         let volume_interaction = saved.volume_interaction.clone();
         let detail = saved.detail.clone();
         let network_enabled = saved.network_enabled.clone();
+        let network_interaction = saved.network_interaction.clone();
         drop(saved);
         Self {
             external_transition: false,
@@ -195,9 +199,13 @@ impl<C: View> ControlCenterLayer<C> {
             volume_level,
             volume_interaction,
             detail,
-            network_enabled: network_enabled.clone(),
-            network_switch: Switch::new(network_enabled.binding()),
+            network_enabled,
+            network_interaction,
         }
+    }
+
+    fn language(&self) -> Language {
+        self.system_bar.with(|state| state.interface_language).unwrap_or(Language::English)
     }
 
     fn items(&self) -> Vec<Item> {
@@ -279,7 +287,7 @@ impl<C: View> ControlCenterLayer<C> {
         let apps = self.apps.clone();
         Button::with_interaction_and_label(
             self.interaction.borrow().edit_button.clone(),
-            "Edit status items",
+            self.language().text("Edit status items", "ステータス項目を編集"),
         )
         .style(ButtonStyle::Ghost)
         .shadow(ShadowStyle::None)
@@ -301,6 +309,13 @@ impl<C: View> ControlCenterLayer<C> {
 
     fn back_rect(panel: Rect) -> Rect {
         Rect::new(panel.origin.x + 10.0, panel.origin.y + 10.0, 32.0, 30.0)
+    }
+
+    fn network_switch(&self) -> Switch {
+        let available = self.system_bar.with(|state| state.network.available());
+        Switch::with_interaction(self.network_enabled.binding(), self.network_interaction.clone())
+            .enabled(available)
+            .accessibility_label("Wi-Fi")
     }
 
     fn network_switch_rect(panel: Rect) -> Rect {
@@ -342,7 +357,7 @@ impl<C: View> ControlCenterLayer<C> {
     fn volume_slider(&self) -> Slider {
         Slider::with_interaction(self.volume_level.binding(), self.volume_interaction.clone())
             .style(SliderStyle::VerticalLevel)
-            .label("Volume")
+            .label(self.language().text("Volume", "音量"))
             .range(0.0..=100.0)
             .step(1.0)
             .enabled(self.system_bar.get().volume.available)
@@ -451,6 +466,18 @@ impl<C: View> ControlCenterLayer<C> {
         }
     }
 
+    fn activate_grid_item(&self, item: &Item) {
+        let keep_open = matches!(
+            item.action,
+            ItemAction::ShowNetwork | ItemAction::ShowBattery | ItemAction::ShowApplicationCard { .. }
+        );
+        self.activate(item);
+        if !keep_open {
+            self.open.set(false);
+            self.detail.set(None);
+        }
+    }
+
     fn set_volume(&self, level: f32) {
         let level = level.round().clamp(0.0, 100.0) as u8;
         match self.platform.borrow_mut().set_output_volume(level) {
@@ -498,7 +525,7 @@ impl<C: View> ControlCenterLayer<C> {
         let brightness = State::new(0.62);
         Slider::new(brightness.binding())
             .style(SliderStyle::VerticalLevel)
-            .label("Brightness — unavailable")
+            .label(self.language().text("Brightness unavailable", "明るさは調整できません"))
             .enabled(false)
             .paint(Self::brightness_rect(panel), context);
         self.volume_slider()
@@ -511,7 +538,7 @@ impl<C: View> ControlCenterLayer<C> {
         })
         .size(22.0)
         .color(context.theme.shell.secondary_text)
-        .accessibility_label("Volume")
+        .accessibility_label(self.language().text("Volume", "音量"))
         .paint(
             Rect::new(frame.origin.x + 17.0, frame.origin.y + 94.0, 26.0, 26.0),
             context,
@@ -553,6 +580,22 @@ impl<C: View> ControlCenterLayer<C> {
             .paint(bounds, context);
     }
 
+    fn paint_focus_ring(bounds: Rect, radius: CornerRadius, context: &mut PaintContext<'_>) {
+        let width = context.theme.button.focus_ring_width;
+        if width <= 0.0 {
+            return;
+        }
+        let color = context.theme.button.focus_ring
+            .contrasting_outline_on(context.theme.surface.floating_background);
+        let radius = radius.resolve(&context.theme.radius, bounds.size.width, bounds.size.height);
+        Rectangle::new()
+            .color(RectangleColor::Custom(Color::TRANSPARENT))
+            .radius(CornerRadius::Custom(radius + width))
+            .shadow(ShadowStyle::None)
+            .border(BorderStyle::custom(color, width))
+            .paint(bounds.expanded(width), context);
+    }
+
     fn paint_back(&self, panel: Rect, context: &mut PaintContext<'_>) {
         let back = Self::back_rect(panel);
         let interaction = self.interaction.borrow();
@@ -561,7 +604,7 @@ impl<C: View> ControlCenterLayer<C> {
             viewkit::accessibility::AccessibilityRole::Button,
             back,
         );
-        back_node.label = Some("Back".into());
+        back_node.label = Some(self.language().text("Back", "戻る").into());
         back_node.focusable = true;
         back_node.focused = focused;
         context.record_accessibility(back_node);
@@ -571,6 +614,9 @@ impl<C: View> ControlCenterLayer<C> {
                 .radius(CornerRadius::Medium)
                 .paint(back, context);
         }
+        if focused {
+            Self::paint_focus_ring(back, CornerRadius::Medium, context);
+        }
         Icon::new(SymbolName::ArrowLeft)
             .size(12.0)
             .color(context.theme.shell.primary_text)
@@ -579,12 +625,15 @@ impl<C: View> ControlCenterLayer<C> {
 
     fn paint_network_detail(&self, panel: Rect, context: &mut PaintContext<'_>) {
         let state = self.system_bar.get().network;
-        if !self.network_switch.interaction().is_pressed() {
+        let language = self.language();
+        let network = language.text("Network", "ネットワーク");
+        let switch = self.network_switch();
+        if !switch.interaction().is_pressed() {
             self.network_enabled.set_if_changed(state.enabled());
         }
 
         self.paint_back(panel, context);
-        Text::styled("Network", TextRole::TitleSmall)
+        Text::styled(network, TextRole::TitleSmall)
             .weight(700)
             .alignment(TextAlignment::Center)
             .color(context.theme.shell.primary_text)
@@ -626,18 +675,18 @@ impl<C: View> ControlCenterLayer<C> {
             })
             .paint(icon, context);
         let (status, network_name, interface, address) = match &state {
-            NetworkState::Unavailable => ("Unavailable", "—", "—", "—"),
-            NetworkState::Disabled => ("Off", "—", "—", "—"),
-            NetworkState::Disconnected => ("Not Connected", "—", "—", "—"),
-            NetworkState::Connecting => ("Connecting…", "—", "—", "—"),
+            NetworkState::Unavailable => (language.text("Unavailable", "利用できません"), "—", "—", "—"),
+            NetworkState::Disabled => (language.text("Off", "オフ"), "—", "—", "—"),
+            NetworkState::Disconnected => (language.text("Not connected", "未接続"), "—", "—", "—"),
+            NetworkState::Connecting => (language.text("Connecting…", "接続中…"), "—", "—", "—"),
             NetworkState::Connected {
                 network_name,
                 interface,
                 address,
                 ..
             } => (
-                "Connected",
-                network_name.as_deref().unwrap_or("Connected network"),
+                language.text("Connected", "接続済み"),
+                network_name.as_deref().unwrap_or_else(|| language.text("Connected network", "接続先のネットワーク")),
                 interface.as_deref().unwrap_or("—"),
                 address.as_deref().unwrap_or("—"),
             ),
@@ -656,9 +705,9 @@ impl<C: View> ControlCenterLayer<C> {
             );
         Text::styled(
             if state.available() {
-                "Network"
+                network
             } else {
-                "No service"
+                language.text("No service", "サービスがありません")
             },
             TextRole::Caption,
         )
@@ -672,13 +721,12 @@ impl<C: View> ControlCenterLayer<C> {
             ),
             context,
         );
-        self.network_switch
-            .paint(Self::network_switch_rect(panel), context);
+        switch.paint(Self::network_switch_rect(panel), context);
 
         let details = [
-            ("Network", network_name),
-            ("Interface", interface),
-            ("IP Address", address),
+            (network, network_name),
+            (language.text("Interface", "インターフェース"), interface),
+            (language.text("IP address", "IP アドレス"), address),
         ];
         for (index, (label, value)) in details.into_iter().enumerate() {
             let row = Rect::new(
@@ -693,7 +741,8 @@ impl<C: View> ControlCenterLayer<C> {
 
     fn paint_battery_detail(&self, panel: Rect, context: &mut PaintContext<'_>) {
         self.paint_back(panel, context);
-        Text::styled("Battery", TextRole::TitleSmall)
+        let language = self.language();
+        Text::styled(language.text("Battery", "バッテリー"), TextRole::TitleSmall)
             .alignment(TextAlignment::Center)
             .paint(
                 Rect::new(
@@ -708,7 +757,7 @@ impl<C: View> ControlCenterLayer<C> {
         let value = if battery.available {
             format!("{}%", battery.percentage.min(100))
         } else {
-            "Battery information is unavailable.".into()
+            language.text("Battery information is unavailable.", "バッテリー情報を取得できません").into()
         };
         Text::styled(value, TextRole::TitleSmall).paint(
             Rect::new(
@@ -721,9 +770,9 @@ impl<C: View> ControlCenterLayer<C> {
         );
         if battery.available {
             Text::caption(if battery.charging {
-                "Charging"
+                language.text("Charging", "充電中")
             } else {
-                "On battery power"
+                language.text("On battery power", "バッテリーで動作中")
             })
             .paint(
                 Rect::new(
@@ -746,17 +795,7 @@ impl<C: View> ControlCenterLayer<C> {
                 .find(|item| item.id == id && !self.preferences.borrow().is_hidden(&id))
             {
                 self.open.set(true);
-                let keeps_open = matches!(
-                    item.action,
-                    ItemAction::ShowNetwork
-                        | ItemAction::ShowBattery
-                        | ItemAction::ShowApplicationCard { .. }
-                );
-                self.activate(&item);
-                if !keeps_open {
-                    self.open.set(false);
-                    self.detail.set(None);
-                }
+                self.activate_grid_item(&item);
             }
             context.request_redraw();
         }
@@ -809,7 +848,7 @@ impl<C: View> ControlCenterLayer<C> {
                     ),
                     context,
                 );
-            Text::styled("Loading card…", TextRole::Label)
+            Text::styled(self.language().text("Loading card…", "カードを読み込み中…"), TextRole::Label)
                 .weight(650)
                 .alignment(TextAlignment::Center)
                 .color(context.theme.shell.primary_text)
@@ -822,7 +861,7 @@ impl<C: View> ControlCenterLayer<C> {
                     ),
                     context,
                 );
-            Text::styled("Waiting for the application provider", TextRole::Caption)
+            Text::styled(self.language().text("Waiting for the application provider", "アプリからの応答を待っています"), TextRole::Caption)
                 .alignment(TextAlignment::Center)
                 .color(context.theme.shell.secondary_text)
                 .paint(
@@ -879,11 +918,12 @@ impl<C: View> ControlCenterLayer<C> {
             id: item.id.clone(),
         };
         let hovered = self.interaction.borrow().hovered.as_ref() == Some(&hit);
+        let title = item.title(self.language());
         let mut node = viewkit::accessibility::AccessibilityNode::new(
             viewkit::accessibility::AccessibilityRole::Button,
             bounds,
         );
-        node.label = Some(item.title.clone());
+        node.label = Some(title.into());
         node.focusable = true;
         node.focused = self.interaction.borrow().focused.as_ref() == Some(&hit);
         context.record_accessibility(node);
@@ -903,10 +943,13 @@ impl<C: View> ControlCenterLayer<C> {
         Icon::new(item.symbol)
             .size(24.0)
             .color(context.theme.colors.text_primary)
-            .accessibility_label(item.title.clone())
+            .accessibility_label(title)
             .paint(bounds, context);
-        if hovered {
-            Text::caption(item.title.clone())
+        if focused {
+            Self::paint_focus_ring(bounds, CornerRadius::Full, context);
+        }
+        if hovered || focused {
+            Text::caption(title)
                 .color(context.theme.shell.primary_text)
                 .alignment(TextAlignment::End)
                 .paint(
@@ -1132,7 +1175,7 @@ impl<C: View> ControlCenterLayer<C> {
         if let Some(detail) = self.detail.get() {
             if detail == ControlCenterDetail::Network {
                 let before = self.network_enabled.get();
-                let switch_result = self.network_switch.handle_event(
+                let switch_result = self.network_switch().handle_event(
                     Self::network_switch_rect(panel),
                     event,
                     context,
@@ -1241,7 +1284,7 @@ impl<C: View> ControlCenterLayer<C> {
                 let focused = self.interaction.borrow().focused.clone();
                 if let Some(Hit::Item { id }) = focused {
                     if let Some(item) = visible.iter().find(|item| item.id == id) {
-                        self.activate(item);
+                        self.activate_grid_item(item);
                     }
                 }
                 context.request_redraw();
@@ -1286,17 +1329,7 @@ impl<C: View> ControlCenterLayer<C> {
                         if id == released =>
                     {
                         if let Some(item) = self.items().into_iter().find(|item| item.id == id) {
-                            let keeps_control_center_open = matches!(
-                                &item.action,
-                                ItemAction::ShowNetwork
-                                    | ItemAction::ShowBattery
-                                    | ItemAction::ShowApplicationCard { .. }
-                            );
-                            self.activate(&item);
-                            if !keeps_control_center_open {
-                                self.open.set(false);
-                                self.detail.set(None);
-                            }
+                            self.activate_grid_item(&item);
                         }
                     }
                     _ => {}
@@ -1454,6 +1487,106 @@ mod tests {
             State::new(Vec::new()),
             Rc::new(Cell::new(None)),
         )
+    }
+
+    #[test]
+    fn keyboard_focus_outline_and_name_do_not_require_pointer_hover() {
+        use viewkit::{draw_command::{DisplayList, DrawCommand}, typography::TextMeasurer};
+
+        let layer = layer();
+        let item = layer.items().into_iter().find(|item| item.id == "builtin.input").unwrap();
+        let bounds = Rect::new(560., 104., 60., 60.);
+        for theme in [Theme::LIGHT, Theme::DARK] {
+            for (language, label) in [(Language::English, "Input Method"), (Language::Japanese, "入力方式")] {
+                layer.system_bar.update(|state| state.interface_language = Some(language));
+                let mut list = DisplayList::new();
+                let mut nodes = Vec::new();
+                let mut measurer = TextMeasurer::new();
+                let width = theme.button.focus_ring_width;
+                let color = theme.button.focus_ring.contrasting_outline_on(theme.surface.floating_background);
+                for focused in [false, true] {
+                    layer.interaction.borrow_mut().focused = focused.then(|| Hit::Item { id: item.id.clone() });
+                    assert!(layer.interaction.borrow().hovered.is_none());
+                    list.clear();
+                    nodes.clear();
+                    layer.paint_tile(
+                        &item,
+                        bounds,
+                        &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer)
+                            .with_accessibility_nodes(&mut nodes),
+                    );
+                    let outline = list.commands().iter().any(|draw|
+                        matches!(draw, DrawCommand::StrokeInsideRoundedRect { rect, color: stroke, width: stroke_width, .. }
+                                 if *rect == bounds.expanded(width) && *stroke == color && *stroke_width == width));
+                    let title = list.commands().iter().any(|draw|
+                        matches!(draw, DrawCommand::DrawText { command } if command.text == label));
+                    assert_eq!((outline, title), (focused, focused));
+                    assert!(nodes.iter().any(|node| node.focusable && node.focused == focused
+                        && node.label.as_deref() == Some(label)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unavailable_network_has_a_named_disabled_switch() {
+        use viewkit::{accessibility::AccessibilityRole, draw_command::DisplayList, typography::TextMeasurer};
+
+        let layer = layer();
+        let theme = Theme::current();
+        let panel = Rect::new(500., 62., 300., 330.);
+        let bounds = ControlCenterLayer::<Rectangle>::network_switch_rect(panel);
+        let mut list = DisplayList::new();
+        let mut nodes = Vec::new();
+        let mut measurer = TextMeasurer::new();
+        layer.paint_network_detail(
+            panel,
+            &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer)
+                .with_accessibility_nodes(&mut nodes),
+        );
+        assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Switch && !node.enabled
+            && node.label.as_deref() == Some("Wi-Fi")));
+        let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
+        let position = Point::new(bounds.origin.x + 24., bounds.origin.y + 18.);
+        layer.network_switch().handle_event(bounds, &ViewEvent::PointerPressed {
+            position, button: PointerButton::Primary,
+        }, &mut context);
+        layer.network_switch().handle_event(bounds, &ViewEvent::PointerReleased {
+            position, button: PointerButton::Primary,
+        }, &mut context);
+        assert!(!layer.network_enabled.get());
+    }
+
+    #[test]
+    fn network_detail_localizes_text_and_control_names() {
+        use viewkit::{draw_command::{DisplayList, DrawCommand}, typography::TextMeasurer};
+
+        let layer = layer();
+        let panel = Rect::new(500., 62., 300., 330.);
+        for (language, labels) in [
+            (Language::English, ["Network", "Unavailable", "IP address", "Back"]),
+            (Language::Japanese, ["ネットワーク", "利用できません", "IP アドレス", "戻る"]),
+        ] {
+            layer.system_bar.update(|state| state.interface_language = Some(language));
+            for theme in [Theme::LIGHT, Theme::DARK] {
+                let mut list = DisplayList::new();
+                let mut nodes = Vec::new();
+                let mut measurer = TextMeasurer::new();
+                layer.paint_network_detail(
+                    panel,
+                    &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer)
+                        .with_accessibility_nodes(&mut nodes),
+                );
+                for text in &labels[..3] {
+                    assert!(list.commands().iter().any(|command| {
+                        matches!(command, DrawCommand::DrawText { command } if command.text == *text
+                            && command.bounds.origin.x >= panel.origin.x
+                            && command.bounds.origin.x + command.bounds.size.width <= panel.origin.x + panel.size.width)
+                    }), "missing or clipped {text}");
+                }
+                assert!(nodes.iter().any(|node| node.label.as_deref() == Some(labels[3])));
+            }
+        }
     }
 
     #[test]

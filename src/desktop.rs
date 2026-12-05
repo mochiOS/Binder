@@ -274,6 +274,11 @@ impl App for BinderApp {
         {
             self.wallpaper = crate::ui::wallpaper::Wallpaper::load_default();
         }
-        let _ = self.platform.borrow_mut().reload_appearance();
+        let mut platform = self.platform.borrow_mut();
+        if platform.reload_appearance().unwrap_or(false)
+            && let Ok(state) = platform.system_bar_state()
+        {
+            self.system_bar.set_if_changed(state);
+        }
     }
 }
