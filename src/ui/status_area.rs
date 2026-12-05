@@ -176,12 +176,13 @@ impl<C: View> StatusAreaLayer<C> {
                 if !controls.contains(point) {
                     return false;
                 }
+                let theme = Theme::current();
                 if self.windows.with(|desktop| {
                     desktop
                         .windows
                         .iter()
                         .rev()
-                        .find(|window| !window.minimized && super::window::contains(window, point))
+                        .find(|window| !window.minimized && super::window::contains(window, point, &theme))
                         .is_some_and(|window| window.restore_frame.is_some())
                 }) {
                     return true;

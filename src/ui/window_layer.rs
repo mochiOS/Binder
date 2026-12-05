@@ -136,12 +136,13 @@ where
     }
 
     fn topmost_window_at(desktop: &DesktopWindows, position: Point) -> Option<DesktopWindow> {
+        let theme = Theme::current();
         desktop
             .windows
             .iter()
             .rev()
             .find(|desktop_window| {
-                !desktop_window.minimized && window::contains(desktop_window, position)
+                !desktop_window.minimized && window::contains(desktop_window, position, &theme)
             })
             .cloned()
     }

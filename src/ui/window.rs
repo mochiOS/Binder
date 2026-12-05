@@ -12,13 +12,11 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
-pub(crate) const WINDOW_CORNER_RADIUS: f32 = Theme::LIGHT.shell.desktop_corner_radius;
 struct WindowView {
     decoration: window_decoration::WindowDecoration,
     content: Box<dyn View + 'static>,
-    shadow: ShadowStyle,
+    maximized: bool,
     focused: bool,
-    radius: f32,
     integrated: bool,
     titlebar_height: f32,
 }
@@ -70,15 +68,23 @@ impl View for WindowView {
             return;
         }
 
+        let radius = corner_radius(context.theme, self.maximized);
+        let shadow = if self.maximized {
+            ShadowStyle::None
+        } else if self.focused {
+            ShadowStyle::Custom(context.theme.shell.active_window_shadow)
+        } else {
+            ShadowStyle::Custom(context.theme.shell.inactive_window_shadow)
+        };
         Rectangle::new()
             .color(RectangleColor::Custom(Color::TRANSPARENT))
-            .radius(CornerRadius::Custom(self.radius))
-            .shadow(self.shadow)
+            .radius(CornerRadius::Custom(radius))
+            .shadow(shadow)
             .paint(bounds, context);
 
         context.display_list.push(DrawCommand::PushRoundedClip {
             rect: bounds,
-            radius: self.radius,
+            radius: radius,
         });
 
         Rectangle::new()
@@ -100,7 +106,7 @@ impl View for WindowView {
         {
             Rectangle::new()
                 .color(RectangleColor::Custom(Color::TRANSPARENT))
-                .radius(CornerRadius::Custom(self.radius))
+                .radius(CornerRadius::Custom(radius))
                 .border(BorderStyle::custom(
                     if self.focused {
                         context.theme.shell.window_border
@@ -167,15 +173,8 @@ pub(crate) fn view(
 
         content,
 
-        shadow: if window.restore_frame.is_some() {
-            ShadowStyle::None
-        } else if focused {
-            ShadowStyle::Custom(Theme::current().shell.active_window_shadow)
-        } else {
-            ShadowStyle::Custom(Theme::current().shell.inactive_window_shadow)
-        },
+        maximized: window.restore_frame.is_some(),
         focused,
-        radius: corner_radius(window),
     }
 }
 
@@ -208,16 +207,18 @@ pub(super) fn content(
     }
 }
 
-pub(crate) fn corner_radius(window: &DesktopWindow) -> f32 {
-    if window.restore_frame.is_some() {
+fn corner_radius(theme: &Theme, maximized: bool) -> f32 {
+    if maximized {
         0.0
     } else {
-        WINDOW_CORNER_RADIUS
+        theme.shell.desktop_corner_radius
     }
 }
 
-pub(crate) fn contains(window: &DesktopWindow, point: Point) -> bool {
-    window.frame.contains_rounded(corner_radius(window), point)
+pub(crate) fn contains(window: &DesktopWindow, point: Point, theme: &Theme) -> bool {
+    window.frame.contains_rounded(
+        corner_radius(theme, window.restore_frame.is_some()), point,
+    )
 }
 
 fn remote_content_view(renderer: &str) -> Box<dyn View> {
@@ -259,17 +260,20 @@ mod tests {
         let (id, _) =
             desktop.open_test(crate::platform::ProcessId(1), "Test".into(), 640, 480, true);
         let display = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let mut theme = Theme::MATERIAL_LIGHT;
+        theme.shell.desktop_corner_radius = 23.0;
         for maximized in [false, true, false] {
             if desktop.windows[0].restore_frame.is_some() != maximized {
                 desktop.toggle_maximize(id, display);
             }
             let window = &desktop.windows[0];
-            let radius = corner_radius(window);
-            assert_eq!(radius, if maximized { 0.0 } else { WINDOW_CORNER_RADIUS });
+            let radius = corner_radius(&theme, maximized);
+            assert_eq!(radius, if maximized { 0.0 } else { 23.0 });
             assert_eq!(
                 contains(
                     window,
-                    Point::new(window.frame.origin.x + 0.01, window.frame.origin.y + 0.01)
+                    Point::new(window.frame.origin.x + 0.01, window.frame.origin.y + 0.01),
+                    &theme,
                 ),
                 maximized
             );
@@ -278,41 +282,43 @@ mod tests {
                 titlebar_height: 40.0,
                 decoration: window_decoration::WindowDecoration::new("Test", window.interaction),
                 content: Box::new(Rectangle::new()),
-                shadow: ShadowStyle::None,
+                maximized,
                 focused: true,
-                radius,
             };
-            let theme = Theme::current();
             let mut measurer = TextMeasurer::new();
             let mut list = DisplayList::new();
             view.paint(
                 window.frame,
                 &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer),
             );
-            assert!(list.commands().iter().any(|command| matches!(command, DrawCommand::PushRoundedClip { rect, radius: actual } if *rect == window.frame && *actual == radius)));
+            assert!(list.commands().iter().any(|command| matches!(command,
+                DrawCommand::PushRoundedClip { rect, radius: actual }
+                if *rect == window.frame && *actual == radius
+            )));
         }
     }
-}
 
-#[cfg(test)]
-mod window_corner_tests {
-    use super::*;
     #[test]
-    fn window_hit_testing_follows_the_rendered_continuous_corner() {
-        assert_eq!(WINDOW_CORNER_RADIUS, 16.0);
-        let rect = Rect::new(0., 0., 200., 100.);
-        let shared = viewkit::continuous_corner::shape(
-            rect,
-            [WINDOW_CORNER_RADIUS; 4],
-        );
-        for y in 0..28 {
-            for x in 0..28 {
-                let p = Point::new(x as f32 + 0.5, y as f32 + 0.5);
-                assert_eq!(
-                    rect.contains_rounded(WINDOW_CORNER_RADIUS, p),
-                    shared.contains((p.x, p.y))
-                );
+    fn changing_the_shell_provider_updates_visible_corners_and_pointer_hits() {
+        let mut desktop = crate::window::DesktopWindows::default();
+        desktop.open_test(crate::platform::ProcessId(1), "Test".into(), 640, 480, true);
+        let window = &desktop.windows[0];
+        for (mut theme, radius) in [(Theme::MATERIAL_DARK, 8.0), (Theme::LIGHT, 23.0)] {
+            theme.shell.desktop_corner_radius = radius;
+            let drawn = viewkit::continuous_corner::shape(window.frame, [radius; 4]);
+            let mut inside = 0;
+            for y in 0..28 {
+                for x in 0..28 {
+                    let point = Point::new(
+                        window.frame.origin.x + x as f32 + 0.5,
+                        window.frame.origin.y + y as f32 + 0.5,
+                    );
+                    let hit = contains(window, point, &theme);
+                    assert_eq!(hit, drawn.contains((point.x, point.y)));
+                    inside += usize::from(hit);
+                }
             }
+            assert!(inside > 0 && inside < 28 * 28);
         }
     }
 }
