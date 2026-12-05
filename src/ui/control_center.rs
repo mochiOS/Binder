@@ -14,6 +14,7 @@ use viewkit::{
     event::{EventContext, EventResult, ViewEvent},
     platform::{Key, PointerButton},
     prelude::*,
+    typography::Typography,
     view::{Constraints, MeasureContext, PaintContext},
 };
 
@@ -318,10 +319,18 @@ impl<C: View> ControlCenterLayer<C> {
             .accessibility_label("Wi-Fi")
     }
 
-    fn network_switch_rect(panel: Rect) -> Rect {
+    fn network_title_height(typography: &Typography, scale: f32) -> f32 {
+        (typography.style(TextRole::TitleSmall).line_height * scale).max(28.0)
+    }
+
+    fn network_summary_top(panel: Rect, title_height: f32) -> f32 {
+        panel.origin.y + (12.0 + title_height + 8.0).max(50.0)
+    }
+
+    fn network_switch_rect(panel: Rect, title_height: f32) -> Rect {
         Rect::new(
             panel.origin.x + panel.size.width - 78.0,
-            panel.origin.y + 59.0,
+            Self::network_summary_top(panel, title_height) + 9.0,
             58.0,
             40.0,
         )
@@ -632,8 +641,12 @@ impl<C: View> ControlCenterLayer<C> {
             self.network_enabled.set_if_changed(state.enabled());
         }
 
+        let typography = context.typography;
+        let scale = context.text_measurer.font_scale();
+        let title_height = Self::network_title_height(typography, scale);
         self.paint_back(panel, context);
         Text::styled(network, TextRole::TitleSmall)
+            .single_line(true)
             .weight(700)
             .alignment(TextAlignment::Center)
             .color(context.theme.shell.primary_text)
@@ -642,38 +655,11 @@ impl<C: View> ControlCenterLayer<C> {
                     panel.origin.x + 44.0,
                     panel.origin.y + 12.0,
                     panel.size.width - 88.0,
-                    28.0,
+                    title_height,
                 ),
                 context,
             );
 
-        let summary = Rect::new(
-            panel.origin.x + PANEL_PADDING,
-            panel.origin.y + 50.0,
-            panel.size.width - PANEL_PADDING * 2.0,
-            62.0,
-        );
-        Rectangle::new()
-            .color(RectangleColor::Custom(context.theme.card.background))
-            .radius(CornerRadius::Large)
-            .paint(summary, context);
-        let icon = Rect::new(summary.origin.x + 10.0, summary.origin.y + 11.0, 40.0, 40.0);
-        Rectangle::new()
-            .color(RectangleColor::Custom(if state.enabled() {
-                context.theme.colors.accent
-            } else {
-                context.theme.shell.control_hover
-            }))
-            .radius(CornerRadius::Medium)
-            .paint(icon, context);
-        Icon::new(SymbolName::Network)
-            .size(18.0)
-            .color(if state.enabled() {
-            context.theme.colors.accent.readable_foreground()
-            } else {
-                context.theme.shell.primary_text
-            })
-            .paint(icon, context);
         let (status, network_name, interface, address) = match &state {
             NetworkState::Unavailable => (language.text("Unavailable", "利用できません"), "—", "—", "—"),
             NetworkState::Disabled => (language.text("Off", "オフ"), "—", "—", "—"),
@@ -691,37 +677,64 @@ impl<C: View> ControlCenterLayer<C> {
                 address.as_deref().unwrap_or("—"),
             ),
         };
-        Text::styled(status, TextRole::Label)
+        let spacing = context.theme.spacing;
+        let summary_top = Self::network_summary_top(panel, title_height);
+        let toggle = Self::network_switch_rect(panel, title_height);
+        let status_left = panel.origin.x + PANEL_PADDING + 60.0;
+        let status_width = (toggle.origin.x - status_left - spacing.small).max(0.0);
+        let status = Text::styled(status, TextRole::Label)
             .weight(650)
-            .color(context.theme.shell.primary_text)
-            .paint(
-                Rect::new(
-                    summary.origin.x + 60.0,
-                    summary.origin.y + 11.0,
-                    126.0,
-                    22.0,
-                ),
-                context,
-            );
-        Text::styled(
-            if state.available() {
-                network
-            } else {
-                language.text("No service", "サービスがありません")
+            .color(context.theme.shell.primary_text);
+        let status_size = status.measure(
+            Constraints::loose(Size::new(status_width, f32::INFINITY)),
+            &mut MeasureContext {
+                theme: context.theme,
+                typography,
+                text_measurer: &mut *context.text_measurer,
             },
-            TextRole::Caption,
-        )
-        .color(context.theme.shell.secondary_text)
-        .paint(
+        );
+        let summary = Rect::new(
+            panel.origin.x + PANEL_PADDING,
+            summary_top,
+            (panel.size.width - PANEL_PADDING * 2.0).max(0.0),
+            (status_size.height + spacing.small * 2.0).max(62.0),
+        );
+        Rectangle::new()
+            .color(RectangleColor::Custom(context.theme.card.background))
+            .radius(CornerRadius::Large)
+            .paint(summary, context);
+        let icon = Rect::new(
+            summary.origin.x + 10.0,
+            summary.origin.y + (summary.size.height - 40.0) * 0.5,
+            40.0,
+            40.0,
+        );
+        Rectangle::new()
+            .color(RectangleColor::Custom(if state.enabled() {
+                context.theme.colors.accent
+            } else {
+                context.theme.shell.control_hover
+            }))
+            .radius(CornerRadius::Medium)
+            .paint(icon, context);
+        Icon::new(SymbolName::Network)
+            .size(18.0)
+            .color(if state.enabled() {
+                context.theme.colors.accent.readable_foreground()
+            } else {
+                context.theme.shell.primary_text
+            })
+            .paint(icon, context);
+        status.paint(
             Rect::new(
-                summary.origin.x + 60.0,
-                summary.origin.y + 33.0,
-                126.0,
-                18.0,
+                status_left,
+                summary.origin.y + (summary.size.height - status_size.height) * 0.5,
+                status_width,
+                status_size.height,
             ),
             context,
         );
-        switch.paint(Self::network_switch_rect(panel), context);
+        switch.paint(toggle, context);
 
         let details = [
             (network, network_name),
@@ -1084,7 +1097,7 @@ impl<C: View> View for ControlCenterLayer<C> {
                 viewkit::accessibility::AccessibilityRole::Group,
                 scope_bounds,
             );
-            scope.label = Some("Control Center".into());
+            scope.label = Some(self.language().text("Control Center", "コントロールセンター").into());
             scope.focus_scope = true;
             context.record_accessibility(scope);
             let page = |is_detail: bool, context: &mut PaintContext<'_>| {
@@ -1154,7 +1167,10 @@ impl<C: View> ControlCenterLayer<C> {
             self.dispatch_status_request(context);
             return result;
         }
-        if matches!(event, ViewEvent::FocusChanged { focused: false }) {
+        if matches!(
+            event,
+            ViewEvent::FocusChanged { focused: false } | ViewEvent::KeyboardCaptureDenied
+        ) {
             self.open.set(false);
             self.volume_interaction.reset();
             self.detail.set(None);
@@ -1175,8 +1191,13 @@ impl<C: View> ControlCenterLayer<C> {
         if let Some(detail) = self.detail.get() {
             if detail == ControlCenterDetail::Network {
                 let before = self.network_enabled.get();
+                let measurement = context.measure_context();
+                let title_height = Self::network_title_height(
+                    measurement.typography,
+                    measurement.text_measurer.font_scale(),
+                );
                 let switch_result = self.network_switch().handle_event(
-                    Self::network_switch_rect(panel),
+                    Self::network_switch_rect(panel, title_height),
                     event,
                     context,
                 );
@@ -1535,7 +1556,8 @@ mod tests {
         let layer = layer();
         let theme = Theme::current();
         let panel = Rect::new(500., 62., 300., 330.);
-        let bounds = ControlCenterLayer::<Rectangle>::network_switch_rect(panel);
+        let title_height = ControlCenterLayer::<Rectangle>::network_title_height(&theme.typography, 1.0);
+        let bounds = ControlCenterLayer::<Rectangle>::network_switch_rect(panel, title_height);
         let mut list = DisplayList::new();
         let mut nodes = Vec::new();
         let mut measurer = TextMeasurer::new();
@@ -1587,6 +1609,83 @@ mod tests {
                 assert!(nodes.iter().any(|node| node.label.as_deref() == Some(labels[3])));
             }
         }
+    }
+
+    #[test]
+    fn network_status_and_title_fit_enlarged_text_in_both_languages() {
+        use viewkit::{
+            accessibility::AccessibilityRole,
+            draw_command::{DisplayList, DrawCommand},
+            typography::TextMeasurer,
+        };
+
+        let layer = layer();
+        let panel = Rect::new(965.0, 62.0, 300.0, 330.0);
+        for (language, title, unavailable, ip) in [
+            (Language::English, "Network", "Unavailable", "IP address"),
+            (Language::Japanese, "ネットワーク", "利用できません", "IP アドレス"),
+        ] {
+            layer.system_bar.update(|state| state.interface_language = Some(language));
+            for mut theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+                // Match the maximum system font setting using its effect on
+                // font metrics, without modifying process-global preferences.
+                let scale = 24.0 / 13.0;
+                for style in [
+                    &mut theme.typography.title_small,
+                    &mut theme.typography.label,
+                    &mut theme.typography.caption,
+                ] {
+                    style.size *= scale;
+                    style.line_height *= scale;
+                }
+
+                let mut display = DisplayList::new();
+                let mut nodes = Vec::new();
+                let mut measurer = TextMeasurer::new();
+                layer.paint_network_detail(
+                    panel,
+                    &mut PaintContext::new(&mut display, &theme, &theme.typography, &mut measurer)
+                        .with_accessibility_nodes(&mut nodes),
+                );
+                let find = |value| {
+                    display.commands().iter().find_map(|op| match op {
+                        DrawCommand::DrawText { command } if command.text == value => Some(command),
+                        _ => None,
+                    }).expect("expected network detail text")
+                };
+                let heading = find(title);
+                let status = find(unavailable);
+                let label = find(ip);
+                let bottom = |rect: Rect| rect.origin.y + rect.size.height;
+                assert!(heading.bounds.size.height >= heading.line_height, "{title} clipped");
+                assert!(status.bounds.size.height >= status.line_height, "{unavailable} clipped");
+                assert!(bottom(heading.bounds) <= status.bounds.origin.y);
+                assert!(bottom(status.bounds) < label.bounds.origin.y);
+                assert!(bottom(label.bounds) <= bottom(panel));
+                let toggle = nodes.iter().find(|node| node.role == AccessibilityRole::Switch)
+                    .expect("network switch");
+                assert!(status.bounds.origin.x + status.bounds.size.width <= toggle.bounds.origin.x);
+                assert!(!toggle.enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn denied_keyboard_capture_dismisses_control_center() {
+        use viewkit::typography::TextMeasurer;
+
+        let layer = layer();
+        layer.detail.set(Some(ControlCenterDetail::Network));
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut events = EventContext::new(&theme, &theme.typography, &mut text);
+        assert!(layer.handle_event(
+            Rect::new(0.0, 0.0, 1280.0, 800.0),
+            &ViewEvent::KeyboardCaptureDenied,
+            &mut events,
+        ).is_consumed());
+        assert!(!layer.open.get());
+        assert!(layer.detail.get().is_none());
     }
 
     #[test]
