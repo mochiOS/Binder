@@ -235,6 +235,10 @@ impl SystemBar {
     pub(crate) fn pill(&self, bounds: Rect) -> Rect {
         self.resolved_frames(bounds).pill
     }
+    pub(crate) fn logo_click_region(&self, bounds: Rect) -> Rect {
+        logo_frame(bounds)
+    }
+
     pub(crate) fn menu_click_region(&self, bounds: Rect) -> Rect {
         let pill = self.pill(bounds);
         Rect::new(

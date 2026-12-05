@@ -49,6 +49,7 @@ pub(crate) struct PopupMenu<C> {
     menu: Menu,
 
     open: State<bool>,
+    control_center_open: State<bool>,
     interaction: Rc<PopupMenuInteraction>,
 
     trigger_frame: Rect,
@@ -62,12 +63,14 @@ where
         content: C,
         menu: Menu,
         open: State<bool>,
+        control_center_open: State<bool>,
         interaction: Rc<PopupMenuInteraction>,
     ) -> Self {
         Self {
             content,
             menu,
             open,
+            control_center_open,
             interaction,
 
             trigger_frame: Rect::new(5.0, 5.0, 44.0, 44.0),
@@ -154,6 +157,23 @@ where
         event: &ViewEvent,
         context: &mut EventContext<'_>,
     ) -> EventResult {
+        let was_open = self.open.get();
+        let result = self.handle_input(bounds, event, context);
+        let is_open = self.open.get();
+        if was_open != is_open {
+            context.set_keyboard_capture(is_open || self.control_center_open.get());
+        }
+        result
+    }
+}
+
+impl<C: View> PopupMenu<C> {
+    fn handle_input(
+        &self,
+        bounds: Rect,
+        event: &ViewEvent,
+        context: &mut EventContext<'_>,
+    ) -> EventResult {
         if !self.open.get() {
             let result = self.content.handle_event(bounds, event, context);
             if self.open.get() {
@@ -180,7 +200,7 @@ where
                 EventResult::Consumed
             }
 
-            ViewEvent::FocusChanged { focused: false } => {
+            ViewEvent::FocusChanged { focused: false } | ViewEvent::KeyboardCaptureDenied => {
                 self.open.set(false);
                 context.request_redraw_in(self.redraw_frame(bounds, menu_bounds, context.theme()));
                 EventResult::Consumed
@@ -316,6 +336,7 @@ mod tests {
             Rectangle::new(),
             Menu::new().compact().item(MenuItem::new("Example")),
             open.clone(),
+            State::new(false),
             Rc::clone(&interaction),
         );
         let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
@@ -400,6 +421,7 @@ mod tests {
                 .item(MenuItem::new("このシステムについての詳細情報を表示"))
                 .item(MenuItem::new("設定")),
             State::new(true),
+            State::new(false),
             Rc::new(PopupMenuInteraction::default()),
         );
         let mut text = TextMeasurer::new();
@@ -416,6 +438,28 @@ mod tests {
     }
 
     #[test]
+    fn denied_keyboard_capture_closes_the_system_menu() {
+        let open = State::new(true);
+        let popup = PopupMenu::new(
+            Rectangle::new(),
+            Menu::new().compact().item(MenuItem::new("Example")),
+            open.clone(),
+            State::new(false),
+            Rc::new(PopupMenuInteraction::default()),
+        );
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut events = EventContext::new(&theme, &theme.typography, &mut text);
+        let result = popup.handle_event(
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+            &ViewEvent::KeyboardCaptureDenied,
+            &mut events,
+        );
+        assert!(result.is_consumed());
+        assert!(!open.get());
+    }
+
+    #[test]
     fn clicking_a_scaled_item_uses_its_visible_position() {
         let theme = Theme::current();
         let calls = Rc::new(Cell::new(0));
@@ -427,6 +471,7 @@ mod tests {
                 .compact()
                 .item(MenuItem::new("Example").on_select(move || callback.set(callback.get() + 1))),
             State::new(true),
+            State::new(false),
             Rc::clone(&interaction),
         );
         let mut measurer = TextMeasurer::new();
