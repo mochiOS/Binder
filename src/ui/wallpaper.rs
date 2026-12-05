@@ -3,8 +3,9 @@ use viewkit::prelude::*;
 use viewkit::view::{Constraints, MeasureContext, PaintContext};
 
 const SETTINGS_PATH: &str = "/var/config/appearance/settings.conf";
+pub(crate) const DEFAULT_WALLPAPER_PATH: &str = "/system/libraries/wallpapers/default.png";
 const WALLPAPER_PATHS: [&str; 2] = [
-    "/system/libraries/wallpapers/default.png",
+    DEFAULT_WALLPAPER_PATH,
     "/system/libraries/wallpapers/default.jpeg",
 ];
 

@@ -15,7 +15,7 @@ use viewkit::{
 };
 
 use super::background_request::WallpaperRequest;
-use crate::ui::wallpaper::{Wallpaper, configured_wallpaper_path};
+use crate::ui::wallpaper::{DEFAULT_WALLPAPER_PATH, Wallpaper, configured_wallpaper_path};
 
 pub(super) struct Background {
     requests: SyncSender<()>,
@@ -120,7 +120,7 @@ impl Background {
         self.current_request
             .lock()
             .expect("wallpaper request lock")
-            .select(path)?;
+            .select(path, DEFAULT_WALLPAPER_PATH)?;
         match self.requests.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => Ok(()),
             Err(TrySendError::Disconnected(())) => {
