@@ -264,8 +264,12 @@ impl<C: View> StatusAreaLayer<C> {
     ) -> EventResult {
         self.interaction.context_part.set(part);
         let always = self.preferences.borrow().always_show_status();
+        let language = self.bar.language();
         let mut menu = Menu::new();
-        for (value, title) in [(true, "Always show"), (false, "Hide when windows overlap")] {
+        for (value, title) in [
+            (true, language.text("Always show", "常に表示")),
+            (false, language.text("Hide when windows overlap", "ウィンドウが重なると隠す")),
+        ] {
             let preferences = self.preferences.clone();
             menu = menu.item(
                 MenuItem::new(if value == always {

@@ -41,6 +41,8 @@ pub(crate) fn view(
 ) -> SystemBar {
     let palette = interaction.borrow().status_palette.clone();
     let hovered = interaction.borrow().status_hovered.clone();
+    let language = state.with(|value| value.interface_language)
+        .unwrap_or(appcore::localization::Language::English);
     let catalog = status_items::catalog(&apps.get());
     interaction
         .borrow_mut()
@@ -55,7 +57,7 @@ pub(crate) fn view(
         .content_padding(false)
         .content(Logo)
         .style(ButtonStyle::Ghost)
-        .accessibility_label("mochiOS menu")
+        .accessibility_label(language.text("mochiOS menu", "mochiOS メニュー"))
         .on_click(move || {
             menu.set(!menu.get());
             controls.set(false);
@@ -71,7 +73,7 @@ pub(crate) fn view(
             .style(ButtonStyle::Ghost)
             .radius(CornerRadius::Full)
             .shadow(ShadowStyle::None)
-            .accessibility_label("Control Center")
+            .accessibility_label(language.text("Control Center", "コントロールセンター"))
             .on_click(move || {
                 controls.set(!controls.get());
                 menu.set(false);
@@ -84,7 +86,7 @@ pub(crate) fn view(
                 .content_padding(false)
                 .style(ButtonStyle::Ghost)
                 .shadow(ShadowStyle::None)
-                .accessibility_label(&item.title);
+                .accessibility_label(item.title(language));
         if item.action == ItemAction::ToggleInput {
             button = button.content(InputLanguage(state.clone(), palette.clone()));
         } else {
@@ -132,7 +134,7 @@ pub(crate) fn view(
             .content_padding(false)
             .content(Clock(state.clone(), palette.clone()))
             .style(ButtonStyle::Ghost)
-            .accessibility_label("Date and time");
+            .accessibility_label(language.text("Date and time", "日付と時刻"));
     SystemBar {
         logo,
         status,
@@ -225,6 +227,11 @@ impl SystemBar {
         self.clock = self.clock.on_click(callback);
         self
     }
+    pub(crate) fn language(&self) -> appcore::localization::Language {
+        self.label_state.with(|state| state.interface_language)
+            .unwrap_or(appcore::localization::Language::English)
+    }
+
     pub(crate) fn pill(&self, bounds: Rect) -> Rect {
         self.resolved_frames(bounds).pill
     }
