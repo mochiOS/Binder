@@ -20,10 +20,12 @@ mod catalog;
 mod context_menu;
 #[cfg(target_os = "mochios")]
 mod decoration;
+#[cfg(any(target_os = "mochios", test))]
+mod workspace_status;
 
 use super::{
     AppInfo, ClockState, CloseWindowRequest, ContextMenuModel, ControlCenterCard,
-    ControlCenterCardRow, CreateWindowRequest, DesktopPlatform, NotificationSettings,
+    CreateWindowRequest, DesktopPlatform, NotificationSettings,
     PlatformError, ProcessId, RemoteWindowId, SystemAction, SystemBarState, UserNotification,
 };
 use viewkit::prelude::State;
@@ -78,6 +80,8 @@ pub struct MochiOsPlatform {
     #[cfg(target_os = "mochios")]
     application_catalog: Option<catalog::ApplicationCatalog>,
     #[cfg(target_os = "mochios")]
+    workspace_status: Option<workspace_status::Reader>,
+    #[cfg(target_os = "mochios")]
     shell_presented: bool,
     #[cfg(target_os = "mochios")]
     desktop_ready_target: Option<mochi_user_platform::service_ready::Target>,
@@ -122,6 +126,8 @@ impl MochiOsPlatform {
             #[cfg(target_os = "mochios")]
             application_catalog: None,
             #[cfg(target_os = "mochios")]
+            workspace_status: None,
+            #[cfg(target_os = "mochios")]
             shell_presented: false,
             #[cfg(target_os = "mochios")]
             desktop_ready_target: mochi_user_platform::service_ready::take_bootstrap_target(),
@@ -135,6 +141,41 @@ impl MochiOsPlatform {
             Err(error) => mochi_user_platform::logln!(
                 "Binder.app: application catalog worker failed: {error}"
             ),
+        }
+    }
+
+    #[cfg(target_os = "mochios")]
+    fn apply_workspace_status(&mut self, snapshot: workspace_status::Snapshot) -> bool {
+        let mut changed = false;
+        if let Some(cards) = snapshot.cards
+            && self.control_center_cards != cards
+        {
+            self.control_center_cards = cards;
+            changed = true;
+        }
+        if let Some(notifications) = snapshot.notifications
+            && self.notifications != notifications
+        {
+            self.system_bar.notifications.unread_count = notifications.iter()
+                .filter(|notification| !notification.read)
+                .count() as u32;
+            self.notifications = notifications;
+            changed = true;
+        }
+        if let Some(settings) = snapshot.notification_settings
+            && self.notification_settings != settings
+        {
+            self.system_bar.notifications.focus_enabled = settings.focus_enabled;
+            self.notification_settings = settings;
+            changed = true;
+        }
+        changed
+    }
+
+    #[cfg(target_os = "mochios")]
+    fn invalidate_workspace_status(&mut self) {
+        if let Some(reader) = self.workspace_status.as_mut() {
+            reader.invalidate();
         }
     }
 
@@ -815,6 +856,10 @@ impl DesktopPlatform for MochiOsPlatform {
             self.next_app_scan = Instant::now().checked_add(APPLICATION_SCAN_INTERVAL);
             self.start_application_catalog();
             self.start_background();
+            match workspace_status::Reader::start(workspace_status::read) {
+                Ok(reader) => self.workspace_status = Some(reader),
+                Err(error) => eprintln!("Binder workspace reader unavailable: {error}"),
+            }
         }
     }
 
@@ -1054,36 +1099,19 @@ impl DesktopPlatform for MochiOsPlatform {
             self.system_bar.network = network;
         }
 
-        let cards = read_control_center_cards();
-        let cards_changed = self.control_center_cards != cards;
-        if cards_changed {
-            self.control_center_cards = cards;
-        }
-
-        let notifications = read_notifications();
-        let notifications_changed = self.notifications != notifications;
-        if notifications_changed {
-            self.system_bar.notifications.unread_count = notifications
-                .iter()
-                .filter(|notification| !notification.read)
-                .count() as u32;
-            self.notifications = notifications;
-        }
-        let notification_settings = read_notification_settings();
-        let notification_settings_changed = self.notification_settings != notification_settings;
-        if notification_settings_changed {
-            self.system_bar.notifications.focus_enabled = notification_settings.focus_enabled;
-            self.notification_settings = notification_settings;
-        }
+        #[cfg(target_os = "mochios")]
+        let workspace_changed = self.workspace_status.as_mut()
+            .and_then(|reader| reader.poll(Instant::now()))
+            .is_some_and(|snapshot| self.apply_workspace_status(snapshot));
+        #[cfg(not(target_os = "mochios"))]
+        let workspace_changed = false;
 
         Ok(children_changed
             || clock_changed
             || language_changed
             || input_method_changed
             || network_changed
-            || cards_changed
-            || notifications_changed
-            || notification_settings_changed)
+            || workspace_changed)
     }
 
     fn get_apps(&self) -> Vec<AppInfo> {
@@ -1110,8 +1138,11 @@ impl DesktopPlatform for MochiOsPlatform {
         enabled: bool,
     ) -> Result<NotificationSettings, PlatformError> {
         #[cfg(target_os = "mochios")]
-        mochi_user_platform::workspace::set_notification_focus_enabled(enabled)
-            .map_err(|_| PlatformError::TransportFailure)?;
+        {
+            mochi_user_platform::workspace::set_notification_focus_enabled(enabled)
+                .map_err(|_| PlatformError::TransportFailure)?;
+            self.invalidate_workspace_status();
+        }
         #[cfg(not(target_os = "mochios"))]
         let _ = enabled;
         self.notification_settings.focus_enabled = enabled;
@@ -1121,8 +1152,11 @@ impl DesktopPlatform for MochiOsPlatform {
 
     fn mark_all_notifications_read(&mut self) -> Result<(), PlatformError> {
         #[cfg(target_os = "mochios")]
-        mochi_user_platform::workspace::mark_all_notifications_read()
-            .map_err(|_| PlatformError::TransportFailure)?;
+        {
+            mochi_user_platform::workspace::mark_all_notifications_read()
+                .map_err(|_| PlatformError::TransportFailure)?;
+            self.invalidate_workspace_status();
+        }
         for notification in &mut self.notifications {
             notification.read = true;
         }
@@ -1132,8 +1166,11 @@ impl DesktopPlatform for MochiOsPlatform {
 
     fn remove_notification(&mut self, id: u64) -> Result<(), PlatformError> {
         #[cfg(target_os = "mochios")]
-        mochi_user_platform::workspace::remove_notification(id)
-            .map_err(|_| PlatformError::TransportFailure)?;
+        {
+            mochi_user_platform::workspace::remove_notification(id)
+                .map_err(|_| PlatformError::TransportFailure)?;
+            self.invalidate_workspace_status();
+        }
         self.notifications
             .retain(|notification| notification.id != id);
         self.system_bar.notifications.unread_count = self
@@ -1146,8 +1183,11 @@ impl DesktopPlatform for MochiOsPlatform {
 
     fn clear_notifications(&mut self) -> Result<(), PlatformError> {
         #[cfg(target_os = "mochios")]
-        mochi_user_platform::workspace::clear_notifications()
-            .map_err(|_| PlatformError::TransportFailure)?;
+        {
+            mochi_user_platform::workspace::clear_notifications()
+                .map_err(|_| PlatformError::TransportFailure)?;
+            self.invalidate_workspace_status();
+        }
         self.notifications.clear();
         self.system_bar.notifications.unread_count = 0;
         Ok(())
@@ -1302,68 +1342,6 @@ fn read_network_state() -> super::NetworkState {
 #[cfg(not(target_os = "mochios"))]
 fn read_network_state() -> super::NetworkState {
     super::NetworkState::Unavailable
-}
-
-#[cfg(target_os = "mochios")]
-fn read_control_center_cards() -> Vec<ControlCenterCard> {
-    mochi_user_platform::workspace::control_center_cards()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|card| ControlCenterCard {
-            bundle_id: card.bundle_id,
-            item_id: card.item_id,
-            title: card.title,
-            rows: card
-                .rows
-                .into_iter()
-                .map(|row| ControlCenterCardRow {
-                    label: row.label,
-                    value: row.value,
-                })
-                .collect(),
-        })
-        .collect()
-}
-
-#[cfg(target_os = "mochios")]
-fn read_notifications() -> Vec<UserNotification> {
-    mochi_user_platform::workspace::notifications()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|notification| UserNotification {
-            id: notification.id,
-            created_at: notification.created_at,
-            read: notification.read,
-            bundle_id: notification.bundle_id,
-            title: notification.title,
-            body: notification.body,
-        })
-        .collect()
-}
-
-#[cfg(target_os = "mochios")]
-fn read_notification_settings() -> NotificationSettings {
-    mochi_user_platform::workspace::notification_settings()
-        .map(|settings| NotificationSettings {
-            focus_enabled: settings.focus_enabled,
-            disabled_bundle_ids: settings.disabled_bundle_ids,
-        })
-        .unwrap_or_default()
-}
-
-#[cfg(not(target_os = "mochios"))]
-fn read_notifications() -> Vec<UserNotification> {
-    Vec::new()
-}
-
-#[cfg(not(target_os = "mochios"))]
-fn read_notification_settings() -> NotificationSettings {
-    NotificationSettings::default()
-}
-
-#[cfg(not(target_os = "mochios"))]
-fn read_control_center_cards() -> Vec<ControlCenterCard> {
-    Vec::new()
 }
 
 fn clock_from_unix_seconds(seconds: i64) -> Result<ClockState, PlatformError> {
