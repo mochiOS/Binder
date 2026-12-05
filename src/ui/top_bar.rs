@@ -130,13 +130,15 @@ pub(crate) fn view(
     let clock =
         Button::with_interaction_and_label(retained_button(&interaction, "chrome.clock"), "")
             .content_padding(false)
-            .content(Clock(state, palette.clone()))
+            .content(Clock(state.clone(), palette.clone()))
             .style(ButtonStyle::Ghost)
             .accessibility_label("Date and time");
     SystemBar {
         logo,
         status,
         clock,
+        clock_state: state,
+        clock_width: Cell::new(metrics::STATUS_DATE_MIN_WIDTH),
         entries,
         preferences,
         palette,
@@ -152,6 +154,8 @@ pub(crate) struct SystemBar {
     logo: Button,
     status: Button,
     clock: Button,
+    clock_state: State<SystemBarState>,
+    clock_width: Cell<f32>,
     entries: Vec<StatusEntry>,
     preferences: Rc<RefCell<ControlCenterPreferences>>,
     palette: Rc<Cell<ChromePalette>>,
@@ -282,12 +286,35 @@ impl SystemBar {
                 hit_frame(&self.entries[*index].item, *frame).contains(position)
             })
     }
+    pub(crate) fn measure_clock(&self, context: &mut PaintContext<'_>) {
+        let label = status_label(
+            clock_label(&self.clock_state),
+            TextAlignment::Start,
+            self.palette.get().foreground,
+            context.typography.label.weight.0,
+        );
+        let size = label.measure(
+            Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY)),
+            &mut MeasureContext {
+                theme: context.theme,
+                typography: context.typography,
+                text_measurer: context.text_measurer,
+            },
+        );
+        let width = size.width.ceil() + metrics::PANEL_PADDING;
+        self.clock_width
+            .set(width.max(metrics::STATUS_DATE_MIN_WIDTH));
+    }
     fn resolved_frames(&self, bounds: Rect) -> StatusLayout {
         let preferences = self.preferences.borrow();
         let ordered =
             preferences.ordered_ids(self.entries.iter().map(|entry| entry.item.id.as_str()));
         let maximum = (bounds.size.width - metrics::CHROME_RIGHT - 70.0).max(0.0);
-        let content_start = metrics::STATUS_MENU_SPACE + 104.0;
+        let date_width = self
+            .clock_width
+            .get()
+            .min((maximum - metrics::STATUS_MENU_SPACE * 2.0).max(0.0));
+        let content_start = metrics::STATUS_MENU_SPACE + date_width;
         let mut cursor = content_start;
         let mut entries = Vec::new();
         for id in ordered {
@@ -330,7 +357,7 @@ impl SystemBar {
         let date = Rect::new(
             pill.origin.x + metrics::STATUS_MENU_SPACE.min(width),
             pill.origin.y,
-            104.0_f32.min((width - metrics::STATUS_MENU_SPACE * 2.0).max(0.0)),
+            date_width,
             pill.size.height,
         );
         StatusLayout {
@@ -464,6 +491,7 @@ impl View for SystemBar {
         c.constrain(Size::new(c.maximum.width, metrics::SYSTEM_HEIGHT))
     }
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
+        self.measure_clock(context);
         self.paint_part(0, bounds, context);
         self.paint_part(1, bounds, context);
     }
@@ -499,64 +527,52 @@ impl View for Logo {
         );
     }
 }
-fn label(
+fn status_label(
     value: impl Into<String>,
-    bounds: Rect,
     alignment: TextAlignment,
-    center_visible_ink: bool,
     foreground: Color,
-    context: &mut PaintContext<'_>,
-) {
-    let height = metrics::STATUS_LINE_HEIGHT * context.text_measurer.font_scale();
-    let text_bounds = if center_visible_ink {
-        bounds
-    } else {
-        Rect::new(
-            bounds.origin.x,
-            bounds.origin.y + (bounds.size.height - height) * 0.5,
-            bounds.size.width,
-            height,
-        )
-    };
+    weight: u16,
+) -> Text {
     Text::styled(value, TextRole::Label)
         .font_size(metrics::STATUS_FONT_SIZE)
         .line_height(metrics::STATUS_LINE_HEIGHT)
-        .weight(context.typography.label.weight.0)
+        .weight(weight)
         .alignment(alignment)
         .color(foreground)
-        .center_visible_ink(center_visible_ink)
-        .paint(text_bounds, context);
+        .single_line(true)
+        .center_visible_ink(true)
 }
 struct InputLanguage(State<SystemBarState>, Rc<Cell<ChromePalette>>);
 impl View for InputLanguage {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        label(
-            if self.0.get().japanese_input {
-                "あ"
-            } else {
-                "A"
-            },
-            bounds,
+        status_label(
+            if self.0.with(|state| state.japanese_input) { "あ" } else { "A" },
             TextAlignment::Center,
-            true,
             self.1.get().foreground,
-            context,
-        );
+            context.typography.label.weight.0,
+        ).paint(bounds, context);
     }
 }
 struct Clock(State<SystemBarState>, Rc<Cell<ChromePalette>>);
 impl View for Clock {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
-        let clock = self.0.get().clock;
-        label(
-            format!("{}, {}", short_date(&clock.date), clock.time),
-            bounds,
+        status_label(
+            clock_label(&self.0),
             TextAlignment::Start,
-            true,
             self.1.get().foreground,
-            context,
-        );
+            context.typography.label.weight.0,
+        ).paint(bounds, context);
     }
+}
+fn clock_label(state: &State<SystemBarState>) -> String {
+    state.with(|state| {
+        let clock = &state.clock;
+        if clock.date.is_empty() {
+            return clock.time.clone();
+        }
+        let date = short_date(&clock.date);
+        if clock.time.is_empty() { date } else { format!("{date}, {}", clock.time) }
+    })
 }
 fn short_date(date: &str) -> String {
     const MONTHS: [&str; 12] = [
@@ -590,6 +606,8 @@ mod tests {
         SystemBar {
             logo: Button::new(""),
             clock: Button::new(""),
+            clock_state: State::new(SystemBarState::default()),
+            clock_width: Cell::new(metrics::STATUS_DATE_MIN_WIDTH),
             entries,
             preferences: Rc::new(RefCell::new(ControlCenterPreferences::default())),
             palette: Rc::new(Cell::new(ChromePalette::default())),
@@ -726,6 +744,37 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn long_clock_text_gets_one_line_without_moving_the_pinned_controls() {
+        use viewkit::draw_command::{DisplayList, DrawCommand};
+        let mut bar = bar(Rc::new(Cell::new(0)));
+        let bounds = Rect::new(0.0, 0.0, 1280.0, metrics::SYSTEM_HEIGHT);
+        let theme = Theme::MATERIAL_LIGHT;
+        let default_layout = bar.resolved_frames(bounds);
+        let mut measurer = TextMeasurer::new();
+        let mut list = DisplayList::new();
+        let date = "Wednesday 27 September";
+        let time = "23:59";
+        bar.clock_state.update(|state| {
+            state.clock.date = date.into();
+            state.clock.time = time.into();
+        });
+        bar.clock = Button::new("")
+            .content_padding(false)
+            .content(Clock(bar.clock_state.clone(), bar.palette.clone()));
+        bar.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer));
+        let layout = bar.resolved_frames(bounds);
+        assert!(layout.date.size.width > default_layout.date.size.width);
+        assert_eq!(layout.entries, default_layout.entries);
+        let expected = format!("{date}, {time}");
+        assert_eq!(list.commands().iter().filter(|draw| matches!(draw,
+            DrawCommand::DrawText { command } if command.text == expected
+        )).count(), 1);
+        let narrow = bar.resolved_frames(Rect::new(0.0, 0.0, 190.0, metrics::SYSTEM_HEIGHT));
+        assert!(narrow.pill.origin.x >= 0.0);
+        assert!(narrow.date.size.width < layout.date.size.width);
+    }
+
     #[test]
     fn background_gaps_open_menu_and_reserved_controls_cancel_a_background_press() {
         let count = Rc::new(Cell::new(0));

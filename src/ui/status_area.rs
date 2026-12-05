@@ -294,6 +294,7 @@ impl<C: View> View for StatusAreaLayer<C> {
     }
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         self.content.paint(bounds, context);
+        self.bar.measure_clock(context);
         self.update_backdrop(bounds, context);
         for part in 0..2 {
             let visible = self.should_show(bounds, part);
