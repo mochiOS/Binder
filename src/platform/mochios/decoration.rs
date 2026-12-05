@@ -770,9 +770,11 @@ fn render_title_bar(
     if style.integrated {
         let c = Color::from_rgba_hex(style.background);
         let prominent = theme.prominent_window_controls;
+        let show_button_boundaries = theme.show_button_boundaries;
         theme = theme.design_system.theme(c.readable_foreground() == Color::WHITE)
             .with_symbols(theme.symbols);
         theme.prominent_window_controls = prominent;
+        theme.show_button_boundaries = show_button_boundaries;
     }
     let mut context = PaintContext::new(
         &mut display_list,

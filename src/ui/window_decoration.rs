@@ -112,19 +112,14 @@ impl WindowDecoration {
         } else {
             background
         };
-        let border = if prominent {
-            let ink = surface.readable_foreground();
-            let toned = ink.with_alpha(150).over(surface);
-            let stroke = if toned.contrast_ratio(surface) >= 3.0 {
-                toned
-            } else {
-                ink
-            };
+        let border = if prominent || context.theme.show_button_boundaries {
+            let stroke = Color::TRANSPARENT.contrasting_outline_on(surface);
             let button_surface = background.over(surface);
             if foreground.contrast_ratio(button_surface) < 4.5 {
                 foreground = button_surface.readable_foreground();
             }
-            BorderStyle::custom(stroke, 1.0)
+            let width = if context.theme.show_button_boundaries { 2.0 } else { 1.0 };
+            BorderStyle::custom(stroke, width)
         } else {
             BorderStyle::None
         };
@@ -464,6 +459,34 @@ mod tests {
                 assert!(icons[index].tint.unwrap().contrast_ratio(buttons[index]) >= 4.5);
                 assert!(outlines[index].contrast_ratio(surface) >= 3.0);
             }
+        }
+    }
+
+    #[test]
+    fn button_boundary_preference_outlines_inactive_window_controls_at_standard_size() {
+        for (mut theme, surface) in [(Theme::MATERIAL_LIGHT, Color::BLACK), (Theme::MATERIAL_DARK, Color::WHITE)] {
+            theme.show_button_boundaries = true;
+            let mut list = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            WindowDecoration::new("Settings", WindowInteraction::default())
+                .active(false)
+                .integrated(surface, false)
+                .paint(
+                    Rect::new(0.0, 0.0, 400.0, TITLE_BAR_HEIGHT),
+                    &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+                );
+            let outlines = list.commands().iter().filter_map(|command| match command {
+                DrawCommand::StrokeInsideRoundedRect { color, width, .. } => Some((*color, *width)),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(outlines.len(), 3);
+            assert!(outlines.iter().all(|(color, width)| *width == 2.0 && color.contrast_ratio(surface) >= 3.0));
+            let icons = list.commands().iter().filter_map(|command| match command {
+                DrawCommand::DrawSvg { command } => Some(command),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert_eq!(icons.len(), 3);
+            assert!(icons.iter().all(|icon| icon.bounds.size.width == metrics::CONTROL_ICON_SIZE as f32));
         }
     }
 
