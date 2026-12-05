@@ -105,6 +105,7 @@ pub(crate) struct ControlCenterInteraction {
     volume_interaction: SliderInteractionState,
     detail: State<Option<ControlCenterDetail>>,
     network_enabled: State<bool>,
+    network_interaction: SwitchInteractionState,
 }
 impl Default for ControlCenterInteraction {
     fn default() -> Self {
@@ -127,6 +128,7 @@ impl Default for ControlCenterInteraction {
             volume_interaction: SliderInteractionState::new(),
             detail: State::new(None),
             network_enabled: State::new(false),
+            network_interaction: SwitchInteractionState::new(),
         }
     }
 }
@@ -147,7 +149,7 @@ pub(crate) struct ControlCenterLayer<C> {
     volume_interaction: SliderInteractionState,
     detail: State<Option<ControlCenterDetail>>,
     network_enabled: State<bool>,
-    network_switch: Switch,
+    network_interaction: SwitchInteractionState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +182,7 @@ impl<C: View> ControlCenterLayer<C> {
         let volume_interaction = saved.volume_interaction.clone();
         let detail = saved.detail.clone();
         let network_enabled = saved.network_enabled.clone();
+        let network_interaction = saved.network_interaction.clone();
         drop(saved);
         Self {
             external_transition: false,
@@ -196,8 +199,8 @@ impl<C: View> ControlCenterLayer<C> {
             volume_level,
             volume_interaction,
             detail,
-            network_enabled: network_enabled.clone(),
-            network_switch: Switch::new(network_enabled.binding()),
+            network_enabled,
+            network_interaction,
         }
     }
 
@@ -306,6 +309,13 @@ impl<C: View> ControlCenterLayer<C> {
 
     fn back_rect(panel: Rect) -> Rect {
         Rect::new(panel.origin.x + 10.0, panel.origin.y + 10.0, 32.0, 30.0)
+    }
+
+    fn network_switch(&self) -> Switch {
+        let available = self.system_bar.with(|state| state.network.available());
+        Switch::with_interaction(self.network_enabled.binding(), self.network_interaction.clone())
+            .enabled(available)
+            .accessibility_label("Wi-Fi")
     }
 
     fn network_switch_rect(panel: Rect) -> Rect {
@@ -456,6 +466,18 @@ impl<C: View> ControlCenterLayer<C> {
         }
     }
 
+    fn activate_grid_item(&self, item: &Item) {
+        let keep_open = matches!(
+            item.action,
+            ItemAction::ShowNetwork | ItemAction::ShowBattery | ItemAction::ShowApplicationCard { .. }
+        );
+        self.activate(item);
+        if !keep_open {
+            self.open.set(false);
+            self.detail.set(None);
+        }
+    }
+
     fn set_volume(&self, level: f32) {
         let level = level.round().clamp(0.0, 100.0) as u8;
         match self.platform.borrow_mut().set_output_volume(level) {
@@ -558,6 +580,22 @@ impl<C: View> ControlCenterLayer<C> {
             .paint(bounds, context);
     }
 
+    fn paint_focus_ring(bounds: Rect, radius: CornerRadius, context: &mut PaintContext<'_>) {
+        let width = context.theme.button.focus_ring_width;
+        if width <= 0.0 {
+            return;
+        }
+        let color = context.theme.button.focus_ring
+            .contrasting_outline_on(context.theme.surface.floating_background);
+        let radius = radius.resolve(&context.theme.radius, bounds.size.width, bounds.size.height);
+        Rectangle::new()
+            .color(RectangleColor::Custom(Color::TRANSPARENT))
+            .radius(CornerRadius::Custom(radius + width))
+            .shadow(ShadowStyle::None)
+            .border(BorderStyle::custom(color, width))
+            .paint(bounds.expanded(width), context);
+    }
+
     fn paint_back(&self, panel: Rect, context: &mut PaintContext<'_>) {
         let back = Self::back_rect(panel);
         let interaction = self.interaction.borrow();
@@ -576,6 +614,9 @@ impl<C: View> ControlCenterLayer<C> {
                 .radius(CornerRadius::Medium)
                 .paint(back, context);
         }
+        if focused {
+            Self::paint_focus_ring(back, CornerRadius::Medium, context);
+        }
         Icon::new(SymbolName::ArrowLeft)
             .size(12.0)
             .color(context.theme.shell.primary_text)
@@ -586,7 +627,8 @@ impl<C: View> ControlCenterLayer<C> {
         let state = self.system_bar.get().network;
         let language = self.language();
         let network = language.text("Network", "ネットワーク");
-        if !self.network_switch.interaction().is_pressed() {
+        let switch = self.network_switch();
+        if !switch.interaction().is_pressed() {
             self.network_enabled.set_if_changed(state.enabled());
         }
 
@@ -679,8 +721,7 @@ impl<C: View> ControlCenterLayer<C> {
             ),
             context,
         );
-        self.network_switch
-            .paint(Self::network_switch_rect(panel), context);
+        switch.paint(Self::network_switch_rect(panel), context);
 
         let details = [
             (network, network_name),
@@ -754,17 +795,7 @@ impl<C: View> ControlCenterLayer<C> {
                 .find(|item| item.id == id && !self.preferences.borrow().is_hidden(&id))
             {
                 self.open.set(true);
-                let keeps_open = matches!(
-                    item.action,
-                    ItemAction::ShowNetwork
-                        | ItemAction::ShowBattery
-                        | ItemAction::ShowApplicationCard { .. }
-                );
-                self.activate(&item);
-                if !keeps_open {
-                    self.open.set(false);
-                    self.detail.set(None);
-                }
+                self.activate_grid_item(&item);
             }
             context.request_redraw();
         }
@@ -914,7 +945,10 @@ impl<C: View> ControlCenterLayer<C> {
             .color(context.theme.colors.text_primary)
             .accessibility_label(title)
             .paint(bounds, context);
-        if hovered {
+        if focused {
+            Self::paint_focus_ring(bounds, CornerRadius::Full, context);
+        }
+        if hovered || focused {
             Text::caption(title)
                 .color(context.theme.shell.primary_text)
                 .alignment(TextAlignment::End)
@@ -1141,7 +1175,7 @@ impl<C: View> ControlCenterLayer<C> {
         if let Some(detail) = self.detail.get() {
             if detail == ControlCenterDetail::Network {
                 let before = self.network_enabled.get();
-                let switch_result = self.network_switch.handle_event(
+                let switch_result = self.network_switch().handle_event(
                     Self::network_switch_rect(panel),
                     event,
                     context,
@@ -1250,7 +1284,7 @@ impl<C: View> ControlCenterLayer<C> {
                 let focused = self.interaction.borrow().focused.clone();
                 if let Some(Hit::Item { id }) = focused {
                     if let Some(item) = visible.iter().find(|item| item.id == id) {
-                        self.activate(item);
+                        self.activate_grid_item(item);
                     }
                 }
                 context.request_redraw();
@@ -1295,17 +1329,7 @@ impl<C: View> ControlCenterLayer<C> {
                         if id == released =>
                     {
                         if let Some(item) = self.items().into_iter().find(|item| item.id == id) {
-                            let keeps_control_center_open = matches!(
-                                &item.action,
-                                ItemAction::ShowNetwork
-                                    | ItemAction::ShowBattery
-                                    | ItemAction::ShowApplicationCard { .. }
-                            );
-                            self.activate(&item);
-                            if !keeps_control_center_open {
-                                self.open.set(false);
-                                self.detail.set(None);
-                            }
+                            self.activate_grid_item(&item);
                         }
                     }
                     _ => {}
@@ -1463,6 +1487,74 @@ mod tests {
             State::new(Vec::new()),
             Rc::new(Cell::new(None)),
         )
+    }
+
+    #[test]
+    fn keyboard_focus_outline_and_name_do_not_require_pointer_hover() {
+        use viewkit::{draw_command::{DisplayList, DrawCommand}, typography::TextMeasurer};
+
+        let layer = layer();
+        let item = layer.items().into_iter().find(|item| item.id == "builtin.input").unwrap();
+        let bounds = Rect::new(560., 104., 60., 60.);
+        for theme in [Theme::LIGHT, Theme::DARK] {
+            for (language, label) in [(Language::English, "Input Method"), (Language::Japanese, "入力方式")] {
+                layer.system_bar.update(|state| state.interface_language = Some(language));
+                let mut list = DisplayList::new();
+                let mut nodes = Vec::new();
+                let mut measurer = TextMeasurer::new();
+                let width = theme.button.focus_ring_width;
+                let color = theme.button.focus_ring.contrasting_outline_on(theme.surface.floating_background);
+                for focused in [false, true] {
+                    layer.interaction.borrow_mut().focused = focused.then(|| Hit::Item { id: item.id.clone() });
+                    assert!(layer.interaction.borrow().hovered.is_none());
+                    list.clear();
+                    nodes.clear();
+                    layer.paint_tile(
+                        &item,
+                        bounds,
+                        &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer)
+                            .with_accessibility_nodes(&mut nodes),
+                    );
+                    let outline = list.commands().iter().any(|draw|
+                        matches!(draw, DrawCommand::StrokeInsideRoundedRect { rect, color: stroke, width: stroke_width, .. }
+                                 if *rect == bounds.expanded(width) && *stroke == color && *stroke_width == width));
+                    let title = list.commands().iter().any(|draw|
+                        matches!(draw, DrawCommand::DrawText { command } if command.text == label));
+                    assert_eq!((outline, title), (focused, focused));
+                    assert!(nodes.iter().any(|node| node.focusable && node.focused == focused
+                        && node.label.as_deref() == Some(label)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unavailable_network_has_a_named_disabled_switch() {
+        use viewkit::{accessibility::AccessibilityRole, draw_command::DisplayList, typography::TextMeasurer};
+
+        let layer = layer();
+        let theme = Theme::current();
+        let panel = Rect::new(500., 62., 300., 330.);
+        let bounds = ControlCenterLayer::<Rectangle>::network_switch_rect(panel);
+        let mut list = DisplayList::new();
+        let mut nodes = Vec::new();
+        let mut measurer = TextMeasurer::new();
+        layer.paint_network_detail(
+            panel,
+            &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut measurer)
+                .with_accessibility_nodes(&mut nodes),
+        );
+        assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Switch && !node.enabled
+            && node.label.as_deref() == Some("Wi-Fi")));
+        let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
+        let position = Point::new(bounds.origin.x + 24., bounds.origin.y + 18.);
+        layer.network_switch().handle_event(bounds, &ViewEvent::PointerPressed {
+            position, button: PointerButton::Primary,
+        }, &mut context);
+        layer.network_switch().handle_event(bounds, &ViewEvent::PointerReleased {
+            position, button: PointerButton::Primary,
+        }, &mut context);
+        assert!(!layer.network_enabled.get());
     }
 
     #[test]
