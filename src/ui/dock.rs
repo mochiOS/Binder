@@ -610,7 +610,7 @@ where
                     let state = super::launch_failure::LaunchFailureWindowState::new(&app, error);
                     let mut window_id = None;
                     self.windows.update(|desktop| {
-                        window_id = Some(desktop.open_launch_failure());
+                        window_id = Some(desktop.open_launch_failure(state.window_title()));
                     });
                     if let Some(window_id) = window_id {
                         self.launch_failure_states
