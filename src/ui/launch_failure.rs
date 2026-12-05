@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::platform::{AppInfo, PlatformError};
 use crate::window::{DesktopWindows, WindowId};
 use appcore::localization::Language;
@@ -29,8 +32,18 @@ impl LaunchFailureWindowState {
             Some(PlatformError::PermissionDenied) => Some(1),
             _ => None,
         };
-        let (reason, guidance) = match code {
-            Some(1) => (
+        let (reason, guidance) = match (error, code) {
+            (Some(PlatformError::AppLaunchBusy), _) => (
+                language.text(
+                    "Several applications are still starting.",
+                    "複数のアプリを起動しています。",
+                ),
+                language.text(
+                    "Wait for an application to finish starting, then try again.",
+                    "いずれかのアプリの起動が終わってから、もう一度開いてください。",
+                ),
+            ),
+            (_, Some(1)) => (
                 language.text(
                     "System policy blocked this application.",
                     "システムの設定により、このアプリを開けません。",
@@ -40,7 +53,7 @@ impl LaunchFailureWindowState {
                     "アプリの権限について、管理者に確認してください。",
                 ),
             ),
-            Some(2) => (
+            (_, Some(2)) => (
                 language.text(
                     "A file required by the application is missing.",
                     "アプリの起動に必要なファイルが見つかりません。",
@@ -87,6 +100,18 @@ impl Default for LaunchFailureWindowState {
         let language = Language::current();
         Self::for_error(language.text("the application", "アプリ"), None, language)
     }
+}
+
+pub(super) fn open(
+    app: &AppInfo,
+    error: PlatformError,
+    desktop: &mut DesktopWindows,
+    states: &RefCell<HashMap<WindowId, LaunchFailureWindowState>>,
+) {
+    eprintln!("failed to launch app {}: {error:?}", app.bundle_id);
+    let state = LaunchFailureWindowState::new(app, error);
+    let window_id = desktop.open_launch_failure(state.window_title());
+    states.borrow_mut().insert(window_id, state);
 }
 
 pub(crate) fn view(

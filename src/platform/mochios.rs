@@ -21,10 +21,12 @@ mod context_menu;
 #[cfg(target_os = "mochios")]
 mod decoration;
 #[cfg(any(target_os = "mochios", test))]
+mod launch;
+#[cfg(any(target_os = "mochios", test))]
 mod workspace_status;
 
 use super::{
-    AppInfo, ClockState, CloseWindowRequest, ContextMenuModel, ControlCenterCard,
+    AppInfo, AppLaunch, ClockState, CloseWindowRequest, ContextMenuModel, ControlCenterCard,
     CreateWindowRequest, DesktopPlatform, NotificationSettings,
     PlatformError, ProcessId, RemoteWindowId, SystemAction, SystemBarState, UserNotification,
 };
@@ -60,6 +62,10 @@ pub struct MochiOsPlatform {
     #[cfg(target_os = "mochios")]
     apps: State<Vec<AppInfo>>,
     children: HashMap<ProcessId, ManagedApp>,
+    #[cfg(target_os = "mochios")]
+    app_launches: launch::ApplicationLaunches,
+    #[cfg(target_os = "mochios")]
+    app_launch_failures: Vec<(AppInfo, PlatformError)>,
     create_window_requests: Vec<CreateWindowRequest>,
     close_window_requests: Vec<CloseWindowRequest>,
     exited_processes: Vec<ProcessId>,
@@ -108,6 +114,10 @@ impl MochiOsPlatform {
             #[cfg(target_os = "mochios")]
             apps: State::new(Vec::new()),
             children: HashMap::new(),
+            #[cfg(target_os = "mochios")]
+            app_launches: launch::ApplicationLaunches::default(),
+            #[cfg(target_os = "mochios")]
+            app_launch_failures: Vec::new(),
             create_window_requests: Vec::new(),
             close_window_requests: Vec::new(),
             exited_processes: Vec::new(),
@@ -241,24 +251,41 @@ impl MochiOsPlatform {
         Ok(process_id)
     }
 
-    fn spawn_entry(&mut self, app: &AppInfo) -> Result<ProcessId, PlatformError> {
-        if let Some(process_id) = self.process_for_bundle(&app.bundle_id) {
-            return Ok(process_id);
-        }
-
+    #[cfg(not(target_os = "mochios"))]
+    fn spawn_entry(&mut self, app: &AppInfo) -> Result<AppLaunch, PlatformError> {
         let (process_id, child) = spawn_application(app, self.input_mode)?;
+        self.record_spawned_app(process_id, app.bundle_id.clone(), child);
+        Ok(AppLaunch::Ready(process_id))
+    }
+
+    #[cfg(target_os = "mochios")]
+    fn spawn_entry(&mut self, app: &AppInfo) -> Result<AppLaunch, PlatformError> {
+        let input_mode = self.input_mode;
+        self.app_launches.start(app, move |app| spawn_application(app, input_mode))?;
+        Ok(AppLaunch::Starting)
+    }
+
+    fn record_spawned_app(&mut self, process_id: ProcessId, bundle_id: String, child: Option<Child>) {
         self.children.insert(
             process_id,
             ManagedApp {
-                bundle_id: app.bundle_id.clone(),
+                bundle_id,
                 child,
                 windows: HashSet::new(),
                 track_kernel_lifecycle: true,
                 linux_instance: None,
             },
         );
+    }
 
-        Ok(process_id)
+    #[cfg(target_os = "mochios")]
+    fn collect_app_launches(&mut self) {
+        for (app, result) in self.app_launches.take_finished() {
+            match result {
+                Ok(process_id) => self.record_spawned_app(process_id, app.bundle_id, None),
+                Err(error) => self.app_launch_failures.push((app, error)),
+            }
+        }
     }
 
     fn process_for_bundle(&self, bundle_id: &str) -> Option<ProcessId> {
@@ -429,7 +456,7 @@ fn inspect_live_processes() -> Result<HashSet<ProcessId>, PlatformError> {
 fn spawn_application(
     app: &AppInfo,
     input: viewkit::environment::InputMode,
-) -> Result<(ProcessId, Option<Child>), PlatformError> {
+) -> Result<ProcessId, PlatformError> {
     const CAPABILITY_SERVICE_NAME: &str = "capability.service";
     use mochi_user_syscall as syscall;
 
@@ -522,7 +549,7 @@ fn spawn_application(
         return Err(PlatformError::InvalidResponse);
     }
 
-    Ok((ProcessId(pid as u32), None))
+    Ok(ProcessId(pid as u32))
 }
 
 #[cfg(not(target_os = "mochios"))]
@@ -1081,6 +1108,8 @@ impl DesktopPlatform for MochiOsPlatform {
             }
         }
 
+        #[cfg(target_os = "mochios")]
+        self.collect_app_launches();
         let children_changed = self.reap_exited_children()?;
         #[cfg(target_os = "mochios")]
         let language = self.interface_language.get();
@@ -1217,13 +1246,21 @@ impl DesktopPlatform for MochiOsPlatform {
         Ok(())
     }
 
-    fn launch_app(&mut self, app: &AppInfo) -> Result<ProcessId, PlatformError> {
+    #[cfg(target_os = "mochios")]
+    fn take_app_launch_failures(&mut self) -> Vec<(AppInfo, PlatformError)> {
+        std::mem::take(&mut self.app_launch_failures)
+    }
+
+    fn launch_app(&mut self, app: &AppInfo) -> Result<AppLaunch, PlatformError> {
+        if let Some(process_id) = self.process_for_bundle(&app.bundle_id) {
+            return Ok(AppLaunch::Ready(process_id));
+        }
         match app.entry.as_str() {
             #[cfg(target_os = "mochios")]
-            entry if entry.starts_with("linux:") => self.launch_linux_bundle(app),
-            apps::ABOUT_ENTRY | apps::TEST_ENTRY => {
-                self.launch_internal_renderer(&app.entry, app.bundle_id.clone())
-            }
+            entry if entry.starts_with("linux:") => self.launch_linux_bundle(app).map(AppLaunch::Ready),
+            apps::ABOUT_ENTRY | apps::TEST_ENTRY => self
+                .launch_internal_renderer(&app.entry, app.bundle_id.clone())
+                .map(AppLaunch::Ready),
             _ => self.spawn_entry(app),
         }
     }

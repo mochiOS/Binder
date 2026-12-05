@@ -386,6 +386,7 @@ impl TabletShell {
             resources.apps.clone(),
             resources.running.clone(),
             resources.fast_poll.clone(),
+            resources.failures.clone(),
         );
         let icons = state.borrow().icons.clone();
         Self {

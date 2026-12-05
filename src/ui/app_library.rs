@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use appcore::localization::Language;
 use crate::dock_preferences::DockPreferences;
-use crate::platform::{AppInfo, DesktopPlatform};
+use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
 use crate::window::DesktopWindows;
 use viewkit::{
     event::{EventContext, EventResult, ViewEvent},
@@ -1157,20 +1157,17 @@ pub(super) fn perform_activation(
     let process_id = match running_process {
         Some(process_id) => process_id,
         None => match platform.borrow_mut().launch_app(app) {
-            Ok(process_id) => {
+            Ok(launch) => {
                 fast_poll_until.set(Some(Instant::now() + Duration::from_secs(5)));
-                process_id
+                match launch {
+                    AppLaunch::Ready(process_id) => process_id,
+                    AppLaunch::Starting => return,
+                }
             }
             Err(error) => {
-                eprintln!("failed to launch app {}: {error:?}", app.bundle_id);
-                let state = super::launch_failure::LaunchFailureWindowState::new(app, error);
-                let mut window_id = None;
                 windows.update(|desktop| {
-                    window_id = Some(desktop.open_launch_failure(state.window_title()));
+                    super::launch_failure::open(app, error, desktop, launch_failure_states);
                 });
-                if let Some(window_id) = window_id {
-                    launch_failure_states.borrow_mut().insert(window_id, state);
-                }
                 return;
             }
         },

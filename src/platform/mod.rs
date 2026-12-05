@@ -269,6 +269,12 @@ impl SystemBarState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppLaunch {
+    Ready(ProcessId),
+    Starting,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlatformError {
     ServiceUnavailable,
@@ -278,6 +284,7 @@ pub enum PlatformError {
     UnsupportedOperation,
     ProcessLaunchRejected { errno: u64 },
     ProcessLaunchFailed,
+    AppLaunchBusy,
     ProcessTerminationFailed,
 }
 
@@ -490,7 +497,11 @@ pub trait DesktopPlatform {
         Vec::new()
     }
 
-    fn launch_app(&mut self, _app: &AppInfo) -> Result<ProcessId, PlatformError> {
+    fn take_app_launch_failures(&mut self) -> Vec<(AppInfo, PlatformError)> {
+        Vec::new()
+    }
+
+    fn launch_app(&mut self, _app: &AppInfo) -> Result<AppLaunch, PlatformError> {
         Err(PlatformError::UnsupportedOperation)
     }
 

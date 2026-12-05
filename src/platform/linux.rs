@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::ipc::{ClientRequest, RemoteWindowId, ServerEvent};
 
 use super::{
-    AppInfo, ClockState, CloseWindowRequest, CreateWindowRequest, DesktopPlatform, PlatformError,
+    AppInfo, AppLaunch, ClockState, CloseWindowRequest, CreateWindowRequest, DesktopPlatform, PlatformError,
     ProcessId, SystemAction, SystemBarState, WindowFocusChangedNotification,
     WindowResizedNotification,
 };
@@ -692,13 +692,13 @@ impl DesktopPlatform for LinuxPlatform {
         catalogue.1.clone()
     }
 
-    fn launch_app(&mut self, app: &AppInfo) -> Result<ProcessId, PlatformError> {
+    fn launch_app(&mut self, app: &AppInfo) -> Result<AppLaunch, PlatformError> {
         if let Some(internal_app) = Self::internal_app_for_entry(&app.entry) {
-            return self.spawn_internal_app(internal_app, app.bundle_id.clone());
+            return self.spawn_internal_app(internal_app, app.bundle_id.clone()).map(AppLaunch::Ready);
         }
 
         if std::env::var_os("MOCHIOS_PREVIEW_APPS").is_some() {
-            return self.preview.borrow_mut().launch(app);
+            return self.preview.borrow_mut().launch(app).map(AppLaunch::Ready);
         }
         let executable = app.entry_path();
 

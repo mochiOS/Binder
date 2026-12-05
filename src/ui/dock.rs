@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::{desktop_metrics as metrics, dock_material::{DockMaterial, enclosing_radius}};
 use appcore::localization::Language;
 use crate::dock_preferences::DockPreferences;
-use crate::platform::{AppInfo, DesktopPlatform};
+use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
 
 use crate::window::{DesktopWindows, ProcessActivation};
 use viewkit::{
@@ -602,26 +602,18 @@ where
         let process_id = match running_process {
             Some(process_id) => process_id,
             None => match self.platform.borrow_mut().launch_app(&app) {
-                Ok(process_id) => {
+                Ok(launch) => {
                     self.fast_poll_until
                         .set(Some(Instant::now() + Duration::from_secs(5)));
-                    process_id
-                }
-
-                Err(error) => {
-                    eprintln!("failed to launch app {}: {error:?}", app.bundle_id,);
-
-                    let state = super::launch_failure::LaunchFailureWindowState::new(&app, error);
-                    let mut window_id = None;
-                    self.windows.update(|desktop| {
-                        window_id = Some(desktop.open_launch_failure(state.window_title()));
-                    });
-                    if let Some(window_id) = window_id {
-                        self.launch_failure_states
-                            .borrow_mut()
-                            .insert(window_id, state);
+                    match launch {
+                        AppLaunch::Ready(process_id) => process_id,
+                        AppLaunch::Starting => return Some(ProcessActivation::NoWindow),
                     }
-
+                }
+                Err(error) => {
+                    self.windows.update(|desktop| {
+                        super::launch_failure::open(&app, error, desktop, &self.launch_failure_states);
+                    });
                     return None;
                 }
             },

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use std::time::{Duration, Instant};
 
-use super::{dock, top_bar};
+use super::{dock, launch_failure, top_bar};
 
 use crate::control_center_preferences::ControlCenterPreferences;
 use crate::desktop::WindowResize;
@@ -78,6 +78,7 @@ pub(crate) fn view(
         apps.clone(),
         dock_running_apps.clone(),
         Rc::clone(&fast_poll_until),
+        Rc::clone(&launch_failure_states),
     );
 
     let desktop_content = Background::new().background(refresh_driver).content(
@@ -431,6 +432,7 @@ pub(super) struct PlatformRefreshView {
 
     dock_running_apps: State<Vec<String>>,
     fast_poll_until: Rc<Cell<Option<Instant>>>,
+    launch_failure_states: Rc<RefCell<HashMap<WindowId, launch_failure::LaunchFailureWindowState>>>,
     last_refresh: Cell<Option<Instant>>,
 }
 
@@ -448,6 +450,7 @@ impl PlatformRefreshView {
 
         dock_running_apps: State<Vec<String>>,
         fast_poll_until: Rc<Cell<Option<Instant>>>,
+        launch_failure_states: Rc<RefCell<HashMap<WindowId, launch_failure::LaunchFailureWindowState>>>,
     ) -> Self {
         Self {
             platform,
@@ -458,6 +461,7 @@ impl PlatformRefreshView {
             apps,
             dock_running_apps,
             fast_poll_until,
+            launch_failure_states,
             last_refresh: Cell::new(None),
         }
     }
@@ -565,6 +569,7 @@ impl View for PlatformRefreshView {
             failed_close_requests,
             running_apps,
             discovered_apps,
+            launch_failures,
         ) =
             {
                 let mut platform = self.platform.borrow_mut();
@@ -796,6 +801,7 @@ impl View for PlatformRefreshView {
                     failed_close_requests,
                     running_apps,
                     discovered_apps,
+                    platform.take_app_launch_failures(),
                 )
             };
 
@@ -815,7 +821,8 @@ impl View for PlatformRefreshView {
         let has_window_changes = !create_requests.is_empty()
             || !close_requests.is_empty()
             || !exited_processes.is_empty()
-            || !failed_close_requests.is_empty();
+            || !failed_close_requests.is_empty()
+            || !launch_failures.is_empty();
 
         let mut registrations: Vec<(ProcessId, RemoteWindowId)> = Vec::new();
 
@@ -874,6 +881,9 @@ impl View for PlatformRefreshView {
 
                 for request in failed_close_requests {
                     desktop.cancel_close_request(request.process_id, request.window);
+                }
+                for (app, error) in launch_failures {
+                    launch_failure::open(&app, error, desktop, &self.launch_failure_states);
                 }
                 // Clamp a newly spawned frame before registering its remote
                 // surface or rendering its first visible frame.
