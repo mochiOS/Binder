@@ -1,10 +1,13 @@
 use std::cell::{Cell, RefCell};
-use std::fs;
+use std::{fs, io, sync::mpsc, thread};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use appcore::localization::Language;
+
 use crate::platform::{AppInfo, DesktopPlatform, SystemAction};
 use viewkit::{
+    dispatch::UiSubscription,
     event::{EventContext, EventResult, ViewEvent},
     platform::{CursorIcon, Key, PointerButton},
     prelude::*,
@@ -13,6 +16,7 @@ use viewkit::{
 
 const MAX_RESULTS: usize = 7;
 const MAX_INDEXED_FILES: usize = 2048;
+const MAX_SCANNED_ENTRIES: usize = 8192;
 const MAX_FILE_DEPTH: usize = 4;
 const SETTINGS_BUNDLE_ID: &str = "org.mochios.settings";
 
@@ -20,9 +24,26 @@ pub(crate) struct SpotlightState {
     open: bool,
     search: TextFieldInteractionState,
     selected: usize,
+    first_visible: usize,
     ignore_next_space: bool,
-    files_indexed: bool,
-    files: Vec<PathBuf>,
+    file_index: FileIndex,
+}
+
+#[derive(Default)]
+enum FileIndex {
+    #[default]
+    Idle,
+    Scanning { _notification: UiSubscription },
+    Ready(Vec<PathBuf>),
+}
+
+impl FileIndex {
+    fn files(&self) -> &[PathBuf] {
+        match self {
+            Self::Ready(files) => files,
+            _ => &[],
+        }
+    }
 }
 
 impl Default for SpotlightState {
@@ -31,10 +52,36 @@ impl Default for SpotlightState {
             open: false,
             search: TextFieldInteractionState::new(),
             selected: 0,
+            first_visible: 0,
             ignore_next_space: false,
-            files_indexed: false,
-            files: Vec::new(),
+            file_index: FileIndex::default(),
         }
+    }
+}
+
+impl SpotlightState {
+    fn request_file_index(
+        state: &Rc<RefCell<Self>>,
+        scan: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
+    ) -> io::Result<()> {
+        if !matches!(state.borrow().file_index, FileIndex::Idle) {
+            return Ok(());
+        }
+        let (send, receive) = mpsc::sync_channel(1);
+        let weak = Rc::downgrade(state);
+        let subscription = UiSubscription::new(move || {
+            if let (Some(state), Ok(files)) = (weak.upgrade(), receive.try_recv()) {
+                state.borrow_mut().file_index = FileIndex::Ready(files);
+            }
+        }).map_err(io::Error::other)?;
+        let notify = subscription.notifier();
+        thread::Builder::new().name("binder-spotlight-files".into()).spawn(move || {
+            if send.send(scan()).is_ok() {
+                notify.notify();
+            }
+        })?;
+        state.borrow_mut().file_index = FileIndex::Scanning { _notification: subscription };
+        Ok(())
     }
 }
 
@@ -55,6 +102,26 @@ struct SearchResult {
     action: SearchAction,
 }
 
+struct SpotlightRow {
+    index: usize,
+    bounds: Rect,
+    label: Rect,
+    caption: Rect,
+}
+
+struct SpotlightLayout {
+    panel: Rect,
+    search: Rect,
+    viewport: Rect,
+    rows: Vec<SpotlightRow>,
+}
+
+impl SpotlightLayout {
+    fn hit(&self, position: Point) -> Option<usize> {
+        self.rows.iter().find(|row| row.bounds.contains(position)).map(|row| row.index)
+    }
+}
+
 pub(crate) struct SpotlightLayer<C> {
     content: C,
     state: Rc<RefCell<SpotlightState>>,
@@ -68,6 +135,7 @@ pub(crate) struct SpotlightLayer<C> {
     hovered: Cell<Option<usize>>,
     pressed: Cell<Option<usize>>,
     icon_cache: super::app_icon::AppIcons,
+    language: Language,
 }
 
 impl<C: View> SpotlightLayer<C> {
@@ -96,11 +164,17 @@ impl<C: View> SpotlightLayer<C> {
             hovered: Cell::new(None),
             pressed: Cell::new(None),
             icon_cache: super::app_icon::AppIcons::default(),
+            language: Language::English,
         }
     }
 
     pub(super) fn with_icon_cache(mut self, cache: super::app_icon::AppIcons) -> Self {
         self.icon_cache = cache;
+        self
+    }
+
+    pub(super) fn with_language(mut self, language: Language) -> Self {
+        self.language = language;
         self
     }
 
@@ -110,15 +184,17 @@ impl<C: View> SpotlightLayer<C> {
         self.control_center_open.set(false);
         self.notification_center_open.set(false);
         self.app_library_open.set(false);
-        let mut state = self.state.borrow_mut();
-        state.open = true;
-        state.search.set_value("");
-        state.search.set_focused(true);
-        state.selected = 0;
-        state.ignore_next_space = true;
-        if !state.files_indexed {
-            state.files = index_home_files();
-            state.files_indexed = true;
+        {
+            let mut state = self.state.borrow_mut();
+            state.open = true;
+            state.search.set_value("");
+            state.search.set_focused(true);
+            state.selected = 0;
+            state.first_visible = 0;
+            state.ignore_next_space = true;
+        }
+        if let Err(error) = SpotlightState::request_file_index(&self.state, index_home_files) {
+            eprintln!("Spotlight file search could not start: {error}");
         }
         self.hovered.set(None);
         self.pressed.set(None);
@@ -134,6 +210,7 @@ impl<C: View> SpotlightLayer<C> {
         state.search.set_value("");
         state.search.set_focused(false);
         state.selected = 0;
+        state.first_visible = 0;
         state.ignore_next_space = false;
         self.hovered.set(None);
         self.pressed.set(None);
@@ -141,72 +218,95 @@ impl<C: View> SpotlightLayer<C> {
 
     fn results(&self) -> Vec<SearchResult> {
         let state = self.state.borrow();
-        build_results(&state.search.value(), &self.apps.get(), &state.files)
+        build_results(
+            &state.search.value(),
+            &self.apps.get(),
+            state.file_index.files(),
+            self.language,
+        )
     }
 
     fn search_field(&self) -> TextField {
         TextField::with_interaction(self.state.borrow().search.clone())
-            .placeholder("Search apps, files, settings, and actions")
+            .placeholder(self.language.text(
+                "Search apps, files, settings, and actions", "アプリ、ファイル、設定、操作を検索",
+            ))
             .size(TextFieldSize::Large)
             .leading_symbol(SymbolName::Search)
     }
 
-    fn panel(bounds: Rect, result_count: usize, theme: &Theme) -> Rect {
-        let outside_margin = theme.spacing.extra_large;
-        let width = theme
-            .layout
-            .content_max_width
-            .min((bounds.size.width - outside_margin * 2.0).max(0.0));
-        let height = theme.card.compact_padding * 2.0
-            + theme.layout.large_control_height
-            + theme.spacing.small
-            + result_count.max(1) as f32 * theme.layout.list_row_height;
-        Rect::new(
-            bounds.origin.x + (bounds.size.width - width) / 2.0,
-            bounds.origin.y + theme.layout.top_bar_height + theme.spacing.double_extra_large,
-            width,
-            height.min(
-                (bounds.size.height
-                    - theme.layout.top_bar_height
-                    - theme.spacing.double_extra_large
-                    - outside_margin)
-                    .max(0.0),
-            ),
-        )
-    }
-
-    fn search_rect(panel: Rect, theme: &Theme) -> Rect {
-        let inset = theme.card.compact_padding;
-        Rect::new(
-            panel.origin.x + inset,
-            panel.origin.y + inset,
-            (panel.size.width - inset * 2.0).max(0.0),
-            theme.layout.large_control_height,
-        )
-    }
-
-    fn row_rect(panel: Rect, index: usize, theme: &Theme) -> Rect {
-        let inset = theme.card.compact_padding;
-        Rect::new(
-            panel.origin.x + inset,
-            panel.origin.y
-                + inset
-                + theme.layout.large_control_height
-                + theme.spacing.small
-                + index as f32 * theme.layout.list_row_height,
-            (panel.size.width - inset * 2.0).max(0.0),
-            theme.layout.list_row_height,
-        )
-    }
-
-    fn hit(
+    fn result_layout(
         &self,
-        panel: Rect,
-        result_count: usize,
-        position: Point,
-        theme: &Theme,
-    ) -> Option<usize> {
-        (0..result_count).find(|index| Self::row_rect(panel, *index, theme).contains(position))
+        bounds: Rect,
+        results: &[SearchResult],
+        context: &mut MeasureContext<'_>,
+    ) -> SpotlightLayout {
+        let theme = context.theme;
+        let outside_margin = theme.spacing.extra_large;
+        let width = theme.layout.content_max_width
+            .min((bounds.size.width - outside_margin * 2.0).max(0.0));
+        let panel_x = bounds.origin.x + (bounds.size.width - width) / 2.0;
+        let top_margin = theme.layout.top_bar_height + theme.spacing.double_extra_large;
+        let panel_y = bounds.origin.y + top_margin;
+        let available_height = (bounds.size.height - top_margin - outside_margin).max(0.0);
+        let inset = theme.card.compact_padding;
+        let row_width = (width - inset * 2.0).max(0.0);
+        let row_x = panel_x + inset;
+        let scale = context.text_measurer.font_scale();
+        let search_growth = context.typography.style(TextRole::Body).line_height * (scale - 1.0).max(0.0);
+        let search_height = (theme.layout.large_control_height + search_growth)
+            .min((available_height - inset * 2.0).max(0.0));
+        let search = Rect::new(row_x, panel_y + inset, row_width, search_height);
+        let rows_top = search.origin.y + search.size.height + theme.spacing.small;
+        let rows_available = (panel_y + available_height - inset - rows_top).max(0.0);
+        let text_x = row_x + theme.list.row_padding + theme.layout.list_leading_size + theme.spacing.medium;
+        let text_width = (row_x + row_width - theme.list.row_padding - text_x).max(0.0);
+        let text_constraints = Constraints::loose(Size::new(text_width, f32::INFINITY));
+        let label_gap = theme.spacing.extra_small;
+        let sizes: Vec<_> = results.iter().map(|result| {
+            let label = Text::styled(result.title.as_str(), TextRole::Label)
+                .measure(text_constraints, context).height;
+            let caption = Text::styled(result.subtitle.as_str(), TextRole::Caption)
+                .measure(text_constraints, context).height;
+            let height = theme.layout.list_row_height
+                .max(label + label_gap + caption + theme.spacing.small * 2.0);
+            (height, label, caption)
+        }).collect();
+        let row_height: f32 = sizes.iter().map(|row| row.0).sum();
+        let viewport_height = row_height.max(theme.layout.list_row_height).min(rows_available);
+        let viewport = Rect::new(row_x, rows_top, row_width, viewport_height);
+        let rows_bottom = rows_top + viewport_height;
+        let mut state = self.state.borrow_mut();
+        let last = results.len().saturating_sub(1);
+        state.selected = state.selected.min(last);
+        let selected = state.selected;
+        let mut first = state.first_visible.min(selected);
+        while first < selected && sizes[first..=selected].iter().map(|row| row.0).sum::<f32>() > viewport_height {
+            first += 1;
+        }
+        // Backfill unused space after growing the window or reaching the last result.
+        while first > 0 && sizes[first - 1..].iter().map(|row| row.0).sum::<f32>() <= viewport_height {
+            first -= 1;
+        }
+        state.first_visible = first;
+        let mut rows = Vec::new();
+        let mut y = rows_top;
+        for (index, &(height, label_height, caption_height)) in sizes.iter().enumerate().skip(first) {
+            let remaining = (rows_bottom - y).max(0.0);
+            if remaining <= 0.0 || (!rows.is_empty() && height > remaining) {
+                break;
+            }
+            let height = height.min(remaining);
+            let bounds = Rect::new(row_x, y, row_width, height);
+            let labels_y = y + ((height - label_height - label_gap - caption_height) * 0.5).max(0.0);
+            let label = Rect::new(text_x, labels_y, text_width, label_height.min(rows_bottom - labels_y));
+            let caption_y = labels_y + label.size.height + label_gap;
+            let caption = Rect::new(text_x, caption_y, text_width, caption_height.min((rows_bottom - caption_y).max(0.0)));
+            rows.push(SpotlightRow { index, bounds, label, caption });
+            y += height;
+        }
+        let panel_height = (rows_bottom + inset - panel_y).min(available_height);
+        SpotlightLayout { panel: Rect::new(panel_x, panel_y, width, panel_height), search, viewport, rows }
     }
 
     fn paint_result_icon(
@@ -281,76 +381,74 @@ impl<C: View> View for SpotlightLayer<C> {
         context.display_list.add_input_region(bounds);
         let theme = context.theme;
         let results = self.results();
-        let panel = Self::panel(bounds, results.len(), theme);
+        let layout = self.result_layout(bounds, &results, &mut MeasureContext {
+            theme,
+            typography: context.typography,
+            text_measurer: context.text_measurer,
+        });
         Rectangle::new()
             .color(RectangleColor::Custom(theme.dialog.backdrop))
             .paint(bounds, context);
-        Surface::floating().paint(panel, context);
+        Surface::floating().paint(layout.panel, context);
 
-        let search = Self::search_rect(panel, theme);
-        self.search_field().paint(search, context);
+        let mut dialog = AccessibilityNode::new(AccessibilityRole::Dialog, layout.panel);
+        dialog.label = Some(self.language.text("Search", "検索").into());
+        dialog.focus_scope = true;
+        context.record_accessibility(dialog);
+        self.search_field().paint(layout.search, context);
 
         if results.is_empty() {
-            Text::styled("No results", TextRole::Label)
+            let searching = matches!(self.state.borrow().file_index, FileIndex::Scanning { .. });
+            let message = if searching {
+                self.language.text("Searching files…", "ファイルを検索中…")
+            } else {
+                self.language.text("No results", "結果がありません")
+            };
+            Text::styled(message, TextRole::Label)
                 .alignment(TextAlignment::Center)
                 .color(theme.list.secondary_foreground)
-                .paint(Self::row_rect(panel, 0, theme), context);
+                .paint(layout.viewport, context);
             return;
         }
-        let selected = self
-            .state
-            .borrow()
-            .selected
-            .min(results.len().saturating_sub(1));
-        for (index, result) in results.iter().enumerate() {
-            let row = Self::row_rect(panel, index, theme);
-            if index == selected || self.hovered.get() == Some(index) {
-                Rectangle::new()
-                    .color(RectangleColor::Custom(if index == selected {
-                        theme.list.selected_background
-                    } else {
-                        theme.list.hovered_background
-                    }))
-                    .radius(theme.button.radius)
-                    .paint(row, context);
+        let selected = self.state.borrow().selected;
+        let mut list = AccessibilityNode::new(AccessibilityRole::List, layout.viewport);
+        list.label = Some(self.language.text("Search results", "検索結果").into());
+        context.record_accessibility(list);
+        for row in &layout.rows {
+            let result = &results[row.index];
+            let is_selected = row.index == selected;
+            let mut item = AccessibilityNode::new(AccessibilityRole::ListItem, row.bounds);
+            item.label = Some(result.title.clone());
+            item.value = Some(result.subtitle.clone());
+            item.selected = is_selected;
+            context.record_accessibility(item);
+
+            if is_selected || self.hovered.get() == Some(row.index) {
+                let highlight = if is_selected {
+                    Rectangle::new()
+                        .color(RectangleColor::Custom(theme.list.selected_background))
+                        .border(BorderStyle::custom(theme.list.selected_foreground, 1.0))
+                } else {
+                    Rectangle::new().color(RectangleColor::Custom(theme.list.hovered_background))
+                };
+                highlight.radius(theme.button.radius).paint(row.bounds, context);
             }
-            let icon_side = theme.layout.list_leading_size;
+            let icon_side = theme.layout.list_leading_size.min(row.bounds.size.height);
             let icon = Rect::new(
-                row.origin.x + theme.list.row_padding,
-                row.origin.y + (row.size.height - icon_side) / 2.0,
+                row.bounds.origin.x + theme.list.row_padding,
+                row.bounds.origin.y + (row.bounds.size.height - icon_side) / 2.0,
                 icon_side,
                 icon_side,
             );
             self.paint_result_icon(result, icon, context);
-            let text_x = icon.origin.x + icon.size.width + theme.spacing.medium;
-            let text_width =
-                (row.origin.x + row.size.width - theme.list.row_padding - text_x).max(0.0);
-            let label_height = theme.typography.style(TextRole::Label).line_height;
-            let caption_height = theme.typography.style(TextRole::Caption).line_height;
-            let label_gap = theme.spacing.extra_small;
-            let labels_height = label_height + label_gap + caption_height;
-            let labels_y = row.origin.y + (row.size.height - labels_height) / 2.0;
-            Text::styled(result.title.clone(), TextRole::Label)
-                .color(if index == selected {
-                    theme.list.selected_foreground
-                } else {
-                    theme.list.foreground
-                })
-                .paint(
-                    Rect::new(text_x, labels_y, text_width, label_height),
-                    context,
-                );
-            Text::styled(result.subtitle.clone(), TextRole::Caption)
+            Text::styled(result.title.as_str(), TextRole::Label)
+                .accessibility_hidden(true)
+                .color(if is_selected { theme.list.selected_foreground } else { theme.list.foreground })
+                .paint(row.label, context);
+            Text::styled(result.subtitle.as_str(), TextRole::Caption)
+                .accessibility_hidden(true)
                 .color(theme.list.secondary_foreground)
-                .paint(
-                    Rect::new(
-                        text_x,
-                        labels_y + label_height + label_gap,
-                        text_width,
-                        caption_height,
-                    ),
-                    context,
-                );
+                .paint(row.caption, context);
         }
     }
 
@@ -388,9 +486,9 @@ impl<C: View> View for SpotlightLayer<C> {
         }
 
         let results = self.results();
-        let theme = context.theme();
-        let panel = Self::panel(bounds, results.len(), theme);
-        let search = Self::search_rect(panel, theme);
+        let layout = self.result_layout(bounds, &results, &mut context.measure_context());
+        let panel = layout.panel;
+        let search = layout.search;
         let mut forward_to_search = false;
         match event {
             ViewEvent::KeyPressed {
@@ -442,9 +540,21 @@ impl<C: View> View for SpotlightLayer<C> {
                 state.ignore_next_space = false;
                 forward_to_search = true;
             }
+            ViewEvent::Scroll { position, delta_y, .. }
+                if layout.viewport.contains(*position) && delta_y.abs() >= 1.0 =>
+            {
+                let mut state = self.state.borrow_mut();
+                state.selected = if *delta_y < 0.0 {
+                    state.selected.saturating_sub(1)
+                } else {
+                    (state.selected + 1).min(results.len().saturating_sub(1))
+                };
+                self.hovered.set(None);
+                self.pressed.set(None);
+            }
             ViewEvent::PointerMoved { position } => {
                 self.hovered
-                    .set(self.hit(panel, results.len(), *position, theme));
+                    .set(layout.hit(*position));
                 context.set_cursor(if self.hovered.get().is_some() {
                     CursorIcon::Pointer
                 } else {
@@ -469,7 +579,7 @@ impl<C: View> View for SpotlightLayer<C> {
                     forward_to_search = true;
                 } else {
                     self.pressed
-                        .set(self.hit(panel, results.len(), *position, theme));
+                        .set(layout.hit(*position));
                     if let Some(index) = self.pressed.get() {
                         self.state.borrow_mut().selected = index;
                     }
@@ -482,7 +592,7 @@ impl<C: View> View for SpotlightLayer<C> {
                 if search.contains(*position) {
                     forward_to_search = true;
                 }
-                let released = self.hit(panel, results.len(), *position, theme);
+                let released = layout.hit(*position);
                 let pressed = self.pressed.replace(None);
                 if pressed.is_some()
                     && pressed == released
@@ -510,7 +620,11 @@ impl<C: View> View for SpotlightLayer<C> {
             let previous = interaction.value();
             let _ = self.search_field().handle_event(search, event, context);
             if interaction.value() != previous {
-                self.state.borrow_mut().selected = 0;
+                let mut state = self.state.borrow_mut();
+                state.selected = 0;
+                state.first_visible = 0;
+                self.hovered.set(None);
+                self.pressed.set(None);
             }
         }
         context.request_redraw();
@@ -518,53 +632,58 @@ impl<C: View> View for SpotlightLayer<C> {
     }
 }
 
-fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<SearchResult> {
-    let normalized = query.trim().to_ascii_lowercase();
+fn build_results(
+    query: &str,
+    apps: &[AppInfo],
+    files: &[PathBuf],
+    language: Language,
+) -> Vec<SearchResult> {
+    let normalized = query.trim().to_lowercase();
     let mut results = Vec::new();
     let mut matching_apps = apps
         .iter()
         .filter(|app| {
             normalized.is_empty()
-                || app.name.to_ascii_lowercase().contains(&normalized)
-                || app.bundle_id.to_ascii_lowercase().contains(&normalized)
+                || app.name.to_lowercase().contains(&normalized)
+                || app.bundle_id.to_lowercase().contains(&normalized)
         })
         .cloned()
         .collect::<Vec<_>>();
     matching_apps.sort_by_key(|app| {
         (
-            !app.name.to_ascii_lowercase().starts_with(&normalized),
+            !app.name.to_lowercase().starts_with(&normalized),
             app.name.clone(),
         )
     });
     results.extend(matching_apps.into_iter().map(|app| SearchResult {
         title: app.name.clone(),
-        subtitle: String::from("Application"),
+        subtitle: language.text("Application", "アプリケーション").into(),
         symbol: SymbolName::Grid,
         action: SearchAction::Application(app),
     }));
 
     if !normalized.is_empty() {
-        for (title, keywords) in SETTINGS_ITEMS {
-            if title.to_ascii_lowercase().contains(&normalized)
-                || keywords.iter().any(|keyword| keyword.contains(&normalized))
-            {
+        for &(names, keywords) in SETTINGS_ITEMS {
+            if matches_names(&normalized, names, keywords) {
                 results.push(SearchResult {
-                    title: (*title).to_string(),
-                    subtitle: String::from("Settings"),
+                    title: language.text(names.0, names.1).into(),
+                    subtitle: language.text("Open Settings", "設定を開く").into(),
                     symbol: SymbolName::Settings,
                     action: SearchAction::Settings,
                 });
             }
         }
-        for (title, keywords, symbol, action) in SYSTEM_ACTIONS {
-            if title.to_ascii_lowercase().contains(&normalized)
-                || keywords.iter().any(|keyword| keyword.contains(&normalized))
-            {
+        for &(keywords, symbol, action) in SYSTEM_ACTIONS {
+            let names = (
+                super::menu::system_action_label(action, Language::English),
+                super::menu::system_action_label(action, Language::Japanese),
+            );
+            if matches_names(&normalized, names, keywords) {
                 results.push(SearchResult {
-                    title: (*title).to_string(),
-                    subtitle: String::from("System Action"),
-                    symbol: *symbol,
-                    action: SearchAction::System(*action),
+                    title: language.text(names.0, names.1).into(),
+                    subtitle: language.text("System Action", "システム操作").into(),
+                    symbol,
+                    action: SearchAction::System(action),
                 });
             }
         }
@@ -575,7 +694,7 @@ fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<Search
                     .filter(|path| {
                         path.file_name()
                             .and_then(|name| name.to_str())
-                            .is_some_and(|name| name.to_ascii_lowercase().contains(&normalized))
+                            .is_some_and(|name| name.to_lowercase().contains(&normalized))
                     })
                     .take(4)
                     .map(|path| SearchResult {
@@ -595,7 +714,7 @@ fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<Search
                 0,
                 SearchResult {
                     title: format_number(value),
-                    subtitle: format!("Calculation · {query}"),
+                    subtitle: format!("{} · {query}", language.text("Calculation", "計算")),
                     symbol: SymbolName::Info,
                     action: SearchAction::Calculation(format_number(value)),
                 },
@@ -606,81 +725,86 @@ fn build_results(query: &str, apps: &[AppInfo], files: &[PathBuf]) -> Vec<Search
     results
 }
 
-const SETTINGS_ITEMS: &[(&str, &[&str])] = &[
+fn matches_names(query: &str, names: (&str, &str), keywords: &[&str]) -> bool {
+    names.0.to_lowercase().contains(query)
+        || names.1.contains(query)
+        || keywords.iter().any(|keyword| keyword.contains(query))
+}
+
+const SETTINGS_ITEMS: &[((&str, &str), &[&str])] = &[
     (
-        "General Settings",
-        &["device", "language", "region", "time"],
+        ("General Settings", "一般"),
+        &["device", "language", "region", "time", "デバイス", "言語", "地域", "時刻"],
     ),
     (
-        "Appearance Settings",
-        &["theme", "wallpaper", "accent", "display"],
+        ("Appearance Settings", "外観"),
+        &["theme", "wallpaper", "accent", "display", "テーマ", "壁紙", "ライト", "ダーク", "配色"],
     ),
-    ("Input Settings", &["keyboard", "mouse", "touchpad", "ime"]),
     (
-        "Notification Settings",
-        &["notification", "focus", "banner"],
+        ("Accessibility Settings", "アクセシビリティ"),
+        &[
+            "contrast", "text size", "display scale", "window buttons", "button boundaries", "reduce motion",
+            "文字サイズ", "文字の大きさ", "表示倍率", "ボタンの輪郭", "ボタンの境界", "コントラスト", "アニメーション",
+        ],
     ),
-    ("Security Settings", &["security", "certificate", "trust"]),
-    ("Default Apps", &["default", "association", "file type"]),
-    ("Applications", &["application", "permission", "capability"]),
+    (
+        ("Input Settings", "入力"),
+        &["keyboard", "mouse", "touchpad", "ime", "キーボード", "マウス", "タッチパッド", "日本語入力"],
+    ),
+    (
+        ("Notification Settings", "通知"),
+        &["notification", "focus", "banner", "集中モード", "バナー"],
+    ),
+    (
+        ("Security Settings", "セキュリティ"),
+        &["security", "certificate", "trust", "証明書", "信頼"],
+    ),
+    (
+        ("Default Apps", "既定のアプリ"),
+        &["default", "association", "file type", "デフォルト", "関連付け", "ファイルの種類"],
+    ),
+    (
+        ("Applications", "アプリケーション"),
+        &["application", "permission", "capability", "アプリ", "権限"],
+    ),
 ];
 
-const SYSTEM_ACTIONS: &[(&str, &[&str], SymbolName, SystemAction)] = &[
-    (
-        "Lock Screen",
-        &["lock"],
-        SymbolName::Lock,
-        SystemAction::LockScreen,
-    ),
-    (
-        "Sleep",
-        &["sleep", "suspend"],
-        SymbolName::Minus,
-        SystemAction::Sleep,
-    ),
-    (
-        "Restart",
-        &["restart", "reboot"],
-        SymbolName::Refresh,
-        SystemAction::Restart,
-    ),
-    (
-        "Shut Down",
-        &["shutdown", "power off"],
-        SymbolName::XCircle,
-        SystemAction::ShutDown,
-    ),
+const SYSTEM_ACTIONS: &[(&[&str], SymbolName, SystemAction)] = &[
+    (&["lock", "画面ロック"], SymbolName::Lock, SystemAction::LockScreen),
+    (&["sleep", "suspend", "休止"], SymbolName::Minus, SystemAction::Sleep),
+    (&["restart", "reboot"], SymbolName::Refresh, SystemAction::Restart),
+    (&["shutdown", "power off", "シャットダウン", "電源"], SymbolName::XCircle, SystemAction::ShutDown),
 ];
 
 fn index_home_files() -> Vec<PathBuf> {
-    let root = std::env::var("HOME")
+    let root = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/home"));
+        .unwrap_or_else(|| PathBuf::from("/home"));
+    index_files(root)
+}
+
+fn index_files(root: PathBuf) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut pending = vec![(root, 0usize)];
-    while let Some((directory, depth)) = pending.pop() {
-        if files.len() >= MAX_INDEXED_FILES {
-            break;
-        }
+    let mut scanned = 0;
+    'directories: while let Some((directory, depth)) = pending.pop() {
         let Ok(entries) = fs::read_dir(directory) else {
             continue;
         };
-        for entry in entries.flatten() {
-            if files.len() >= MAX_INDEXED_FILES {
-                break;
+        for entry in entries {
+            if scanned == MAX_SCANNED_ENTRIES || files.len() == MAX_INDEXED_FILES {
+                break 'directories;
             }
-            let path = entry.path();
-            let hidden = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with('.'));
-            if hidden {
+            scanned += 1;
+            let Ok(entry) = entry else { continue };
+            if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
-            if path.is_dir() && depth < MAX_FILE_DEPTH {
-                pending.push((path, depth + 1));
-            } else if path.is_file() {
-                files.push(path);
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() && depth < MAX_FILE_DEPTH {
+                pending.push((entry.path(), depth + 1));
+            } else if kind.is_file() {
+                files.push(entry.path());
             }
         }
     }
@@ -853,7 +977,7 @@ mod tests {
     #[test]
     fn launcher_search_closes_and_clears_on_escape_focus_loss_and_capture_denial() {
         let state = Rc::new(RefCell::new(SpotlightState {
-            files_indexed: true,
+            file_index: FileIndex::Ready(Vec::new()),
             ..SpotlightState::default()
         }));
         let layer = SpotlightLayer::new(
@@ -905,12 +1029,143 @@ mod tests {
     }
 
     #[test]
+    fn application_search_responds_while_the_file_scan_is_blocked() {
+        let state = Rc::new(RefCell::new(SpotlightState::default()));
+        let (entered, started) = mpsc::channel();
+        let (finish, waiting) = mpsc::channel();
+        SpotlightState::request_file_index(&state, move || {
+            entered.send(()).unwrap();
+            let _ = waiting.recv();
+            Vec::new()
+        }).unwrap();
+        started.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+
+        let edit = AppInfo {
+            name: "Edit".into(), bundle_id: "org.mochios.edit".into(), root: PathBuf::new(),
+            version: String::new(), developer: String::new(), entry: String::new(),
+            description: String::new(), icon: None, resources: Vec::new(),
+        };
+        let activation = Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default()));
+        let layer = SpotlightLayer::new(
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)),
+            State::new(vec![edit]), activation.clone(),
+            State::new(false), State::new(false), State::new(false), State::new(false),
+        );
+        let theme = Theme::LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        layer.open(&mut context);
+        assert!(state.borrow().open);
+        assert!(matches!(state.borrow().file_index, FileIndex::Scanning { .. }));
+        layer.handle_event(bounds, &ViewEvent::TextInput { text: "edit".into() }, &mut context);
+        let result = layer.results().into_iter().next().expect("application results remain available");
+        assert!(matches!(result.action, SearchAction::Application(app) if app.bundle_id == "org.mochios.edit"));
+        layer.handle_event(bounds, &ViewEvent::KeyPressed {
+            key: Key::Enter, modifiers: KeyModifiers::default(),
+        }, &mut context);
+        assert!(!state.borrow().open);
+        use super::super::app_library::PendingActivationStep;
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::PresentClosedFrame));
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::Launch(app)
+            if app.bundle_id == "org.mochios.edit"));
+        finish.send(()).unwrap();
+    }
+
+    #[test]
+    fn compact_launcher_reflows_labels_and_keeps_the_keyboard_selection_visible() {
+        use viewkit::draw_command::DisplayList;
+
+        let state = Rc::new(RefCell::new(SpotlightState {
+            open: true,
+            ..SpotlightState::default()
+        }));
+        let apps = (1..=MAX_RESULTS).map(|index| AppInfo {
+            name: format!("{index} 日本語の長いアプリケーション名が最後まで読めること"),
+            bundle_id: format!("org.mochios.fixture.{index}"),
+            root: PathBuf::new(), version: String::new(), developer: String::new(),
+            entry: String::new(), description: String::new(), icon: None, resources: Vec::new(),
+        }).collect::<Vec<_>>();
+        let activation = Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default()));
+        let layer = SpotlightLayer::new(
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)),
+            State::new(apps), activation.clone(),
+            State::new(false), State::new(false), State::new(false), State::new(false),
+        ).with_language(Language::Japanese);
+        let theme = Theme::LIGHT;
+        let mut typography = theme.typography;
+        typography.label.size *= 1.8;
+        typography.label.line_height *= 1.8;
+        typography.caption.size *= 1.8;
+        typography.caption.line_height *= 1.8;
+        let mut text = TextMeasurer::new();
+        let bounds = Rect::new(0.0, 0.0, 480.0, 370.0);
+
+        let down = ViewEvent::KeyPressed { key: Key::ArrowDown, modifiers: KeyModifiers::default() };
+        let results = layer.results();
+        {
+            let mut event = EventContext::new(&theme, &typography, &mut text);
+            let original = layer.result_layout(bounds, &results, &mut event.measure_context());
+            assert!(original.rows.len() < MAX_RESULTS);
+            assert!(original.rows[0].label.size.height > typography.label.line_height);
+            assert!(original.rows[0].caption.size.height >= typography.caption.line_height);
+
+            for _ in 1..MAX_RESULTS {
+                assert!(matches!(layer.handle_event(bounds, &down, &mut event), EventResult::Consumed));
+            }
+            let end = layer.result_layout(bounds, &results, &mut event.measure_context());
+            let last = end.rows.last().unwrap();
+            assert_eq!(last.index, MAX_RESULTS - 1);
+            assert!(last.bounds.origin.y + last.bounds.size.height <= end.viewport.origin.y + end.viewport.size.height);
+            assert_eq!(end.hit(Point::new(last.bounds.origin.x + 2.0, last.bounds.origin.y + 2.0)), Some(last.index));
+        }
+        let mut drawing = DisplayList::new();
+        let mut nodes = Vec::new();
+        layer.paint(bounds, &mut PaintContext::new(&mut drawing, &theme, &typography, &mut text)
+            .with_accessibility_nodes(&mut nodes));
+        assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Dialog && node.focus_scope
+            && node.label.as_deref() == Some("検索")));
+        let mut selected = nodes.iter().filter(|node| node.role == AccessibilityRole::ListItem && node.selected);
+        assert_eq!(selected.next().unwrap().label.as_deref(), Some(results[MAX_RESULTS - 1].title.as_str()));
+        assert!(selected.next().is_none());
+        assert!(!nodes.iter().any(|node| node.role == AccessibilityRole::StaticText
+            && node.label.as_deref() == Some(results[MAX_RESULTS - 1].title.as_str())));
+
+        let mut event = EventContext::new(&theme, &typography, &mut text);
+        let enter = ViewEvent::KeyPressed { key: Key::Enter, modifiers: KeyModifiers::default() };
+        layer.handle_event(bounds, &enter, &mut event);
+        use super::super::app_library::PendingActivationStep;
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::PresentClosedFrame));
+        assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::Launch(app)
+            if app.bundle_id == format!("org.mochios.fixture.{MAX_RESULTS}")));
+    }
+
+    #[test]
     fn calculator_respects_precedence_and_parentheses() {
         assert_eq!(calculate("2 + 3 * 4"), Some(14.0));
         assert_eq!(calculate("(2 + 3) * 4"), Some(20.0));
         assert_eq!(calculate("-8 / 2"), Some(-4.0));
         assert_eq!(calculate("1 / 0"), None);
         assert_eq!(calculate("hello"), None);
+    }
+
+    #[test]
+    fn searches_both_languages_and_displays_the_current_locale() {
+        for query in ["文字サイズ", "ボタンの輪郭", "  TEXT SIZE  "] {
+            let results = build_results(query, &[], &[], Language::Japanese);
+            assert!(results.iter().any(|result|
+                result.title == "アクセシビリティ"
+                    && result.subtitle == "設定を開く"
+                    && matches!(result.action, SearchAction::Settings)));
+        }
+        let english = build_results("マウス", &[], &[], Language::English);
+        assert_eq!(english[0].title, "Input Settings");
+        let japanese = build_results(" SHUTDOWN ", &[], &[], Language::Japanese);
+        assert_eq!(japanese[0].title, "システム終了");
+        assert_eq!(japanese[0].subtitle, "システム操作");
+        assert!(matches!(japanese[0].action, SearchAction::System(SystemAction::ShutDown)));
+        let calculation = build_results("8 + 2", &[], &[], Language::Japanese);
+        assert_eq!(calculation[0].subtitle, "計算 · 8 + 2");
     }
 
     #[test]
@@ -928,6 +1183,6 @@ mod tests {
                 resources: Vec::new(),
             })
             .collect::<Vec<_>>();
-        assert_eq!(build_results("app", &apps, &[]).len(), MAX_RESULTS);
+        assert_eq!(build_results("app", &apps, &[], Language::English).len(), MAX_RESULTS);
     }
 }
