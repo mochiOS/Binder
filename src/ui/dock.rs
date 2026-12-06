@@ -902,6 +902,13 @@ where
             }
             _ => {}
         }
+        if let ViewEvent::Touch { position, .. } = event {
+            if self.menu_bounds(bounds).is_some() || self.is_inside_dock(*position) {
+                // Let ViewKit translate the primary contact into the Dock's pointer gesture.
+                return EventResult::Ignored;
+            }
+            return self.content.handle_event(bounds, event, context);
+        }
         if let Some(menu_bounds) = self.menu_bounds(bounds) {
             match event {
                 ViewEvent::KeyPressed {
@@ -1287,6 +1294,46 @@ mod visibility_tests {
             Rc::new(Cell::new(None)),
             Rc::new(RefCell::new(HashMap::new())),
         )
+    }
+
+    #[test]
+    fn dock_touch_activates_only_the_primary_contact_on_release() {
+        use viewkit::{
+            event::EventDispatcher,
+            platform::{PlatformEvent, TouchPhase},
+            typography::TextMeasurer,
+        };
+
+        let layer = dock_layer(Language::English);
+        let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let dock = layer.base_dock_rect(screen).unwrap();
+        layer.visibility.borrow_mut().painted_rect = Some(dock);
+        let item = layer.item_rect(dock, 0);
+        let x = (item.origin.x + item.size.width * 0.5) as _;
+        let y = (item.origin.y + item.size.height * 0.5) as _;
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut measurer = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
+        let mut dispatcher = EventDispatcher::new();
+
+        dispatcher.dispatch(
+            &layer, screen, &PlatformEvent::Touch { id: 1, phase: TouchPhase::Started, x, y },
+            &mut context,
+        );
+        assert_eq!(layer.pressed.get(), Some(0));
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            dispatcher.dispatch(
+                &layer, screen, &PlatformEvent::Touch { id: 2, phase, x, y }, &mut context,
+            );
+        }
+        assert!(!layer.app_library_open.get());
+        assert_eq!(layer.pressed.get(), Some(0));
+        dispatcher.dispatch(
+            &layer, screen, &PlatformEvent::Touch { id: 1, phase: TouchPhase::Ended, x, y },
+            &mut context,
+        );
+        assert!(layer.app_library_open.get());
+        assert!(layer.pressed.get().is_none());
     }
 
     #[test]
