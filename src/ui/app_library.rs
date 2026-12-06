@@ -10,7 +10,7 @@ use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
 use crate::window::DesktopWindows;
 use viewkit::{
     event::{EventContext, EventResult, ViewEvent},
-    platform::PointerButton,
+    platform::{PointerButton, TouchPhase},
     prelude::*,
     view::{Constraints, MeasureContext, PaintContext},
 };
@@ -79,6 +79,14 @@ enum MenuAction {
     Unpin,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PrimaryTarget {
+    Backdrop,
+    Page(usize),
+    Application(usize, String),
+    Blank,
+}
+
 #[derive(Default)]
 pub(crate) struct PendingAppActivation {
     app: Option<AppInfo>,
@@ -124,6 +132,7 @@ pub(crate) struct AppLibraryLayer<C> {
     >,
     hovered: Cell<Option<usize>>,
     pressed: Cell<Option<usize>>,
+    touch: RefCell<Option<(u64, PrimaryTarget)>>,
     selected: Cell<Option<usize>>,
     query: RefCell<String>,
     page: Cell<usize>,
@@ -175,6 +184,7 @@ where
             launch_failure_states,
             hovered: Cell::new(None),
             pressed: Cell::new(None),
+            touch: RefCell::new(None),
             selected: Cell::new(None),
             query: RefCell::new(String::new()),
             page: Cell::new(0),
@@ -293,6 +303,7 @@ where
         self.selected.set(filtered.first().copied());
         self.hovered.set(None);
         self.pressed.set(None);
+        self.touch.borrow_mut().take();
         self.close_menu();
     }
 
@@ -314,6 +325,7 @@ where
             .set(filtered.get(page.saturating_mul(PAGE_SIZE)).copied());
         self.hovered.set(None);
         self.pressed.set(None);
+        self.touch.borrow_mut().take();
         self.close_menu();
     }
 
@@ -423,9 +435,87 @@ where
 
     fn close(&self, context: &mut EventContext<'_>) {
         self.open.set(false);
+        self.touch.borrow_mut().take();
+        self.pressed.set(None);
         self.close_menu();
         context.set_keyboard_capture(false);
         context.request_redraw();
+    }
+
+    fn primary_target(&self, panel: Rect, position: Point, pages: usize) -> PrimaryTarget {
+        if !panel.contains_rounded(22.0, position) {
+            return PrimaryTarget::Backdrop;
+        }
+        if pages > 1 && Self::previous_page_rect(panel).contains(position) {
+            return PrimaryTarget::Page(self.page.get().saturating_sub(1));
+        }
+        if pages > 1 && Self::next_page_rect(panel).contains(position) {
+            return PrimaryTarget::Page(self.page.get().saturating_add(1));
+        }
+        self.hit_index(panel, position)
+            .and_then(|index| self.apps.with(|apps| {
+                apps.get(index).map(|app| PrimaryTarget::Application(index, app.bundle_id.clone()))
+            }))
+            .unwrap_or(PrimaryTarget::Blank)
+    }
+
+    fn select_primary_target(&self, bounds: Rect, panel: Rect, target: PrimaryTarget,
+                             context: &mut EventContext<'_>) {
+        match target {
+            PrimaryTarget::Backdrop => self.close(context),
+            PrimaryTarget::Page(page) => {
+                self.select_page(page);
+                context.request_redraw_in(bounds);
+            }
+            PrimaryTarget::Application(index, bundle_id) => {
+                self.pressed.set(Some(index));
+                self.selected.set(Some(index));
+                let app = self.apps.with(|apps| apps.get(index)
+                    .filter(|app| app.bundle_id == bundle_id).cloned());
+                if let Some(app) = app {
+                    self.activate(&app, context);
+                } else {
+                    context.request_redraw_in(panel);
+                }
+            }
+            PrimaryTarget::Blank => {
+                self.pressed.set(None);
+                self.selected.set(None);
+                context.request_redraw_in(panel);
+            }
+        }
+    }
+
+    fn handle_touch(&self, bounds: Rect, panel: Rect, pages: usize, event: &ViewEvent,
+                    context: &mut EventContext<'_>) {
+        let ViewEvent::Touch { id, phase, position } = *event else { return };
+        let mut touch = self.touch.borrow_mut();
+        if phase == TouchPhase::Started && touch.is_none() {
+            let target = self.primary_target(panel, position, pages);
+            self.pressed.set(match target {
+                PrimaryTarget::Application(index, _) => Some(index),
+                _ => None,
+            });
+            *touch = Some((id, target));
+            context.request_redraw_in(panel);
+            return;
+        }
+        let Some((owner, target)) = touch.as_ref() else { return };
+        if *owner != id {
+            return;
+        }
+        let same_target = phase != TouchPhase::Cancelled
+            && *target == self.primary_target(panel, position, pages);
+        if phase == TouchPhase::Moved && same_target {
+            return;
+        }
+        let (_, target) = touch.take().unwrap();
+        drop(touch);
+        self.pressed.set(None);
+        context.request_redraw_in(panel);
+        if phase == TouchPhase::Ended && same_target {
+            self.select_primary_target(bounds, panel, target, context);
+        }
     }
 
     fn activate(&self, app: &AppInfo, context: &mut EventContext<'_>) {
@@ -699,6 +789,9 @@ where
         }
         self.ensure_open_session();
         if let Some(menu_bounds) = self.menu_bounds(bounds) {
+            if matches!(event, ViewEvent::Touch { .. }) {
+                return EventResult::Ignored;
+            }
             match event {
                 ViewEvent::PointerMoved { position }
                 | ViewEvent::PointerPressed {
@@ -826,31 +919,12 @@ where
                 position,
                 button: PointerButton::Primary,
             } => {
-                if !panel.contains_rounded(22.0, *position) {
-                    self.close(context);
-                } else if self.page_count(&self.filtered_indices()) > 1
-                    && Self::previous_page_rect(panel).contains(*position)
-                {
-                    self.select_page(self.page.get().saturating_sub(1));
-                    context.request_redraw_in(bounds);
-                } else if self.page_count(&self.filtered_indices()) > 1
-                    && Self::next_page_rect(panel).contains(*position)
-                {
-                    self.select_page(self.page.get().saturating_add(1));
-                    context.request_redraw_in(bounds);
-                } else {
-                    self.pressed.set(self.hit_index(panel, *position));
-                    self.selected.set(self.pressed.get());
-                    let app = self
-                        .pressed
-                        .get()
-                        .and_then(|index| self.apps.get().get(index).cloned());
-                    if let Some(app) = app {
-                        self.activate(&app, context);
-                    } else {
-                        context.request_redraw_in(panel);
-                    }
-                }
+                self.touch.borrow_mut().take();
+                let target = self.primary_target(panel, *position, self.page_count(&filtered));
+                self.select_primary_target(bounds, panel, target, context);
+            }
+            ViewEvent::Touch { .. } => {
+                self.handle_touch(bounds, panel, self.page_count(&filtered), event, context);
             }
             ViewEvent::PointerReleased {
                 position: _,
@@ -1030,6 +1104,64 @@ mod tests {
             layer.handle_event(bounds, &event, &mut context);
             assert!(!layer.open.get(), "panel remained open after {event:?}");
         }
+    }
+
+    #[test]
+    fn touch_launches_the_pressed_application_only_on_matching_release() {
+        use viewkit::{
+            event::EventDispatcher,
+            platform::{PlatformEvent, TouchPhase},
+            typography::TextMeasurer,
+        };
+
+        let layer = input_layer(true, Language::English);
+        layer.apps.set(vec![
+            app("Files", "org.mochios.files", "mochiOS"),
+            app("Terminal", "org.mochios.terminal", "mochiOS"),
+        ]);
+        let bounds = Rect::new(0., 0., 1280., 800.);
+        let panel = AppLibraryLayer::<Rectangle>::panel_rect(bounds, 2, false);
+        let files = AppLibraryLayer::<Rectangle>::item_rect(panel, 0);
+        let terminal = AppLibraryLayer::<Rectangle>::item_rect(panel, 1);
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+        let mut dispatcher = EventDispatcher::new();
+        let mut send = |id, phase, item: Rect| {
+            dispatcher.dispatch(
+                &layer,
+                bounds,
+                &PlatformEvent::Touch {
+                    id,
+                    phase,
+                    x: (item.origin.x + item.size.width / 2.) as _,
+                    y: (item.origin.y + item.size.height / 2.) as _,
+                },
+                &mut context,
+            );
+        };
+
+        send(1, TouchPhase::Started, files);
+        assert_eq!(layer.pressed.get(), Some(0));
+        send(2, TouchPhase::Started, terminal);
+        send(2, TouchPhase::Ended, terminal);
+        assert!(layer.pending_activation.borrow().app.is_none());
+        send(1, TouchPhase::Moved, terminal);
+        send(1, TouchPhase::Ended, files);
+        assert!(layer.open.get());
+        assert!(layer.pending_activation.borrow().app.is_none());
+
+        send(3, TouchPhase::Started, files);
+        send(3, TouchPhase::Cancelled, files);
+        assert!(layer.pressed.get().is_none());
+        assert!(layer.pending_activation.borrow().app.is_none());
+
+        send(4, TouchPhase::Started, files);
+        assert!(layer.pending_activation.borrow().app.is_none());
+        send(4, TouchPhase::Ended, files);
+        assert!(!layer.open.get());
+        let pending = layer.pending_activation.borrow();
+        assert_eq!(pending.app.as_ref().unwrap().bundle_id, "org.mochios.files");
     }
 
     #[test]
