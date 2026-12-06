@@ -9,6 +9,7 @@ use crate::dock_preferences::DockPreferences;
 use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
 use crate::window::DesktopWindows;
 use viewkit::{
+    components::TextFieldInteractionState,
     event::{EventContext, EventResult, ViewEvent},
     platform::{PointerButton, TouchPhase},
     prelude::*,
@@ -23,7 +24,7 @@ const ITEM_WIDTH: f32 = 132.0;
 const ITEM_HEIGHT: f32 = 108.0;
 const ICON_SIZE: f32 = 60.0;
 const SEARCH_WIDTH: f32 = 310.0;
-const SEARCH_HEIGHT: f32 = 38.0;
+const HEADER_HEIGHT: f32 = 84.0;
 const PAGE_BUTTON_SIZE: f32 = 30.0;
 const MENU_WIDTH: f32 = 190.0;
 const MENU_HEIGHT: f32 = 80.0;
@@ -134,7 +135,8 @@ pub(crate) struct AppLibraryLayer<C> {
     pressed: Cell<Option<usize>>,
     touch: RefCell<Option<(u64, PrimaryTarget)>>,
     selected: Cell<Option<usize>>,
-    query: RefCell<String>,
+    search: TextFieldInteractionState,
+    search_touch: Cell<Option<u64>>,
     page: Cell<usize>,
     page_motion: RefCell<PageMotion>,
     was_open: Cell<bool>,
@@ -186,7 +188,8 @@ where
             pressed: Cell::new(None),
             touch: RefCell::new(None),
             selected: Cell::new(None),
-            query: RefCell::new(String::new()),
+            search: TextFieldInteractionState::new(),
+            search_touch: Cell::new(None),
             page: Cell::new(0),
             page_motion: RefCell::new(PageMotion::default()),
             was_open: Cell::new(false),
@@ -224,7 +227,7 @@ where
             visible_count.div_ceil(GRID_COLUMNS).max(1).min(GRID_ROWS)
         };
         let desired_height =
-            84.0 + rows as f32 * ITEM_HEIGHT + if has_multiple_pages { 60.0 } else { 34.0 };
+            HEADER_HEIGHT + rows as f32 * ITEM_HEIGHT + if has_multiple_pages { 60.0 } else { 34.0 };
         let height = desired_height.min((bounds.size.height - 120.0).max(220.0));
         Rect::new(
             bounds.origin.x + (bounds.size.width - width) / 2.0,
@@ -240,16 +243,28 @@ where
         let column = index % columns;
         let grid_width = ITEM_WIDTH * columns as f32;
         let x = panel.origin.x + (panel.size.width - grid_width) / 2.0 + column as f32 * ITEM_WIDTH;
-        let y = panel.origin.y + 84.0 + row as f32 * ITEM_HEIGHT;
+        let y = panel.origin.y + HEADER_HEIGHT + row as f32 * ITEM_HEIGHT;
         Rect::new(x, y, ITEM_WIDTH, ITEM_HEIGHT)
     }
 
-    fn search_rect(panel: Rect) -> Rect {
+    fn search_field(&self) -> SearchBar {
+        SearchBar::with_interaction(self.search.clone()).placeholder(
+            self.language.text("Search applications", "アプリケーションを検索"),
+        )
+    }
+
+    fn search_rect(panel: Rect, context: &MeasureContext<'_>) -> Rect {
+        let width = SEARCH_WIDTH.min(panel.size.width / 2.0 - 24.0);
+        let height = SearchBar::preferred_height(
+            context.theme,
+            context.typography.style(TextRole::Body).line_height,
+            context.text_measurer.font_scale(),
+        ).min(HEADER_HEIGHT - 8.0);
         Rect::new(
-            panel.origin.x + panel.size.width - SEARCH_WIDTH - 30.0,
-            panel.origin.y + 22.0,
-            SEARCH_WIDTH,
-            SEARCH_HEIGHT,
+            panel.origin.x + panel.size.width - width - 30.0,
+            panel.origin.y + (HEADER_HEIGHT - height) * 0.5,
+            width,
+            height,
         )
     }
 
@@ -272,7 +287,7 @@ where
     }
 
     fn filtered_indices(&self) -> Vec<usize> {
-        matching_app_indices(&self.apps.get(), &self.query.borrow())
+        matching_app_indices(&self.apps.get(), &self.search.value())
     }
 
     fn page_count(&self, filtered: &[usize]) -> usize {
@@ -311,7 +326,9 @@ where
         if self.was_open.replace(true) {
             return;
         }
-        self.query.borrow_mut().clear();
+        self.search.set_value("");
+        self.search.set_focused(true);
+        self.search_touch.set(None);
         self.reset_selection();
         self.selected.set(None);
     }
@@ -362,9 +379,9 @@ where
     fn grid_rect(panel: Rect, paginated: bool) -> Rect {
         Rect::new(
             panel.origin.x + 24.,
-            panel.origin.y + 84.,
+            panel.origin.y + HEADER_HEIGHT,
             (panel.size.width - 48.).max(0.),
-            (panel.size.height - 84. - if paginated { 60. } else { 34. }).max(0.),
+            (panel.size.height - HEADER_HEIGHT - if paginated { 60. } else { 34. }).max(0.),
         )
     }
 
@@ -580,7 +597,7 @@ where
             .color(RectangleColor::Custom(context.theme.dialog.backdrop))
             .paint(bounds, context);
         let apps = self.apps.get();
-        let filtered = matching_app_indices(&apps, &self.query.borrow());
+        let filtered = matching_app_indices(&apps, &self.search.value());
         self.clamp_page(&filtered);
         let visible = self.visible_indices(&filtered);
         let page_count = self.page_count(&filtered);
@@ -595,43 +612,23 @@ where
         );
         Surface::floating()
             .paint(panel, context);
-        Text::styled(self.language.text("Applications", "アプリケーション"), TextRole::TitleSmall).paint(
-            Rect::new(panel.origin.x + 34.0, panel.origin.y + 24.0, 300.0, 36.0),
-            context,
-        );
-        let search = Self::search_rect(panel);
-        let field = context.theme.text_field;
-        Rectangle::new()
-            .color(RectangleColor::Custom(field.background))
-            .radius(field.radius)
-            .border(BorderStyle::custom(field.border, field.stroke_width))
-            .paint(search, context);
-        let query = self.query.borrow().clone();
-        let placeholder = query.is_empty();
-        let line_height = context.typography.label.line_height.min(search.size.height);
+        let search = Self::search_rect(panel, &MeasureContext {
+            theme: context.theme,
+            typography: context.typography,
+            text_measurer: context.text_measurer,
+        });
+        let title_x = panel.origin.x + 34.0;
         Text::styled(
-            if placeholder {
-                self.language.text("Search applications", "アプリケーションを検索").into()
-            } else {
-                query
-            },
-            TextRole::Label,
+            self.language.text("Applications", "アプリケーション"),
+            TextRole::TitleSmall,
         )
+        .single_line(true)
         .center_visible_ink(true)
-        .color(if placeholder {
-            field.placeholder_foreground
-        } else {
-            field.foreground
-        })
         .paint(
-            Rect::new(
-                search.origin.x + field.horizontal_padding,
-                search.origin.y + (search.size.height - line_height) * 0.5 + field.text_offset_y,
-                (search.size.width - field.horizontal_padding * 2.0).max(0.0),
-                line_height,
-            ),
+            Rect::new(title_x, panel.origin.y, search.origin.x - title_x - 16.0, HEADER_HEIGHT),
             context,
         );
+        self.search_field().paint(search, context);
 
         let (presented, deadline) = self.page_motion.borrow_mut().sample(
             self.page.get(),
@@ -830,6 +827,55 @@ where
             self.visible_indices(&filtered).len(),
             self.page_count(&filtered) > 1,
         );
+        let search_bounds = Self::search_rect(panel, &context.measure_context());
+        if let ViewEvent::Touch { id, phase, position } = *event {
+            if let Some(owner) = self.search_touch.get() {
+                if owner != id {
+                    return EventResult::Consumed;
+                }
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    self.search_touch.set(None);
+                }
+                return EventResult::Ignored;
+            }
+            if phase == TouchPhase::Started && search_bounds.contains(position)
+                && self.touch.borrow().is_none()
+            {
+                // The dispatcher supplies a pointer to the text field for
+                // the entire primary contact, including a drag outside it.
+                self.search_touch.set(Some(id));
+                return EventResult::Ignored;
+            }
+        }
+        let previous_query = self.search.value();
+        let editing = match event {
+            ViewEvent::PointerPressed { position, .. } => search_bounds.contains(*position),
+            ViewEvent::PointerMoved { .. }
+            | ViewEvent::PointerReleased { .. }
+            | ViewEvent::PointerLeft
+            | ViewEvent::Backspace
+            | ViewEvent::Delete
+            | ViewEvent::Home
+            | ViewEvent::End
+            | ViewEvent::SelectLeft
+            | ViewEvent::SelectRight
+            | ViewEvent::SelectHome
+            | ViewEvent::SelectEnd
+            | ViewEvent::SelectAll => true,
+            ViewEvent::TextInput { text } => !text.contains(['\r', '\n']),
+            ViewEvent::KeyPressed { key, .. } => !matches!(key, Key::Escape | Key::Enter),
+            _ => false,
+        };
+        if editing
+            && self.search_field().handle_event(search_bounds, event, context).is_consumed()
+        {
+            if self.search.value() != previous_query {
+                self.reset_selection();
+                context.request_redraw_in(bounds);
+            }
+            return EventResult::Consumed;
+        }
+
         match event {
             ViewEvent::KeyPressed {
                 key: Key::Escape, ..
@@ -869,11 +915,6 @@ where
                 self.select_page(self.page.get().saturating_add(1));
                 context.request_redraw_in(bounds);
             }
-            ViewEvent::Backspace => {
-                self.query.borrow_mut().pop();
-                self.reset_selection();
-                context.request_redraw_in(bounds);
-            }
             ViewEvent::KeyPressed {
                 key: Key::Enter, ..
             } => {
@@ -893,18 +934,6 @@ where
                 if let Some(app) = app {
                     self.activate(&app, context);
                 }
-            }
-            ViewEvent::TextInput { text } => {
-                let mut query = self.query.borrow_mut();
-                for character in text.chars().filter(|character| !character.is_control()) {
-                    if query.chars().count() >= 64 {
-                        break;
-                    }
-                    query.push(character);
-                }
-                drop(query);
-                self.reset_selection();
-                context.request_redraw_in(bounds);
             }
             ViewEvent::PointerMoved { position } => {
                 self.hovered.set(self.hit_index(panel, *position));
@@ -1057,6 +1086,44 @@ mod tests {
                     assert!(labels.contains(&expected), "missing {expected} in {labels:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn app_library_search_follows_the_design_provider_and_accepts_keyboard_input() {
+        use viewkit::{
+            accessibility::AccessibilityRole, draw_command::DisplayList,
+            typography::TextMeasurer,
+        };
+
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let layer = input_layer(true, Language::English);
+            layer.apps.set(vec![
+                app("Files", "org.mochios.files", "mochiOS"),
+                app("Terminal", "org.mochios.terminal", "mochiOS"),
+            ]);
+            let bounds = Rect::new(0., 0., 1280., 800.);
+            let mut text = TextMeasurer::new();
+            let mut list = DisplayList::new();
+            let mut nodes = Vec::new();
+            layer.paint(
+                bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                    .with_accessibility_nodes(&mut nodes),
+            );
+            let search = nodes.iter()
+                .find(|node| node.role == AccessibilityRole::TextField
+                    && node.label.as_deref() == Some("Search applications"))
+                .expect("the library search must be an accessible text field");
+            assert_eq!(search.bounds.size.height, 56.0);
+            assert!(search.focusable);
+
+            let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+            layer.handle_event(bounds, &ViewEvent::TextInput { text: "terminal".into() }, &mut context);
+            assert_eq!(layer.filtered_indices(), vec![1]);
+            layer.handle_event(bounds, &ViewEvent::SelectAll, &mut context);
+            layer.handle_event(bounds, &ViewEvent::TextInput { text: "files".into() }, &mut context);
+            assert_eq!(layer.filtered_indices(), vec![0]);
         }
     }
 
