@@ -1719,30 +1719,7 @@ fn transient_pause() {
 
 fn read_app_manifest(app_root: &Path) -> Option<AppInfo> {
     let content = read_to_string(app_root.join("manifest.toml")).ok()?;
-
-    let name = parse_string_field(&content, "name")?;
-    let bundle_id = parse_string_field(&content, "id")?;
-    let entry = parse_string_field(&content, "entry")?;
-    let version = parse_string_field(&content, "version").unwrap_or_default();
-    let developer = parse_string_field(&content, "vendor").unwrap_or_default();
-    let description = parse_string_field(&content, "description").unwrap_or_default();
-    let icon = parse_string_field(&content, "icon").map(|path| resolve_app_path(app_root, &path));
-    let resources = parse_string_array_field(&content, "resources")
-        .into_iter()
-        .map(|path| resolve_app_path(app_root, &path))
-        .collect();
-
-    Some(AppInfo {
-        root: app_root.to_path_buf(),
-        name,
-        bundle_id,
-        version,
-        developer,
-        entry,
-        description,
-        icon,
-        resources,
-    })
+    super::app_manifest::parse(app_root, &content)
 }
 
 fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
@@ -1765,102 +1742,6 @@ fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     }
 
     fs::read_to_string(path).or_else(|error| Err(last_error.unwrap_or(error)))
-}
-
-fn resolve_app_path(app_root: &Path, path: &str) -> PathBuf {
-    let path = PathBuf::from(path);
-    if path.is_absolute() {
-        path
-    } else {
-        app_root.join(path)
-    }
-}
-
-fn parse_string_field(content: &str, key: &str) -> Option<String> {
-    for line in content.lines() {
-        let line = line.trim();
-        let Some((field, value)) = line.split_once('=') else {
-            continue;
-        };
-        if field.trim() != key {
-            continue;
-        }
-        return parse_string_literals(value).into_iter().next();
-    }
-    None
-}
-
-fn parse_string_array_field(content: &str, key: &str) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut in_array = false;
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-
-        if in_array {
-            values.extend(parse_string_literals(line));
-            if line.contains(']') {
-                in_array = false;
-            }
-            continue;
-        }
-
-        let Some((field, value)) = line.split_once('=') else {
-            continue;
-        };
-        if field.trim() != key {
-            continue;
-        }
-
-        values.extend(parse_string_literals(value));
-        if value.contains('[') && !value.contains(']') {
-            in_array = true;
-        }
-    }
-
-    values
-}
-
-fn parse_string_literals(text: &str) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut current = String::new();
-    let mut in_string = false;
-    let mut escaped = false;
-
-    for character in text.chars() {
-        if !in_string {
-            if character == '"' {
-                in_string = true;
-                current.clear();
-            }
-            continue;
-        }
-
-        if escaped {
-            current.push(match character {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                other => other,
-            });
-            escaped = false;
-            continue;
-        }
-
-        match character {
-            '\\' => escaped = true,
-            '"' => {
-                in_string = false;
-                values.push(current.clone());
-            }
-            other => current.push(other),
-        }
-    }
-
-    values
 }
 
 #[cfg(test)]

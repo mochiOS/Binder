@@ -904,28 +904,7 @@ fn manifest_handles_document(
     content_type: &str,
     roles: u16,
 ) -> bool {
-    let declared = super::parse_string_array_field(manifest, "document_roles")
-        .iter()
-        .fold(0, |bits, role| {
-            bits | match role.as_str() {
-                "view" => 1,
-                "edit" => 2,
-                _ => 0,
-            }
-        });
-    roles != 0
-        && roles & !3 == 0
-        && declared & roles == roles
-        && (super::parse_string_array_field(manifest, "document_extensions")
-            .iter()
-            .any(|value| {
-                value
-                    .trim_start_matches('.')
-                    .eq_ignore_ascii_case(extension)
-            })
-            || super::parse_string_array_field(manifest, "document_content_types")
-                .iter()
-                .any(|value| value.eq_ignore_ascii_case(content_type)))
+    super::super::app_manifest::handles_document(manifest, extension, content_type, roles)
 }
 
 fn valid_list(list: &DisplayList) -> bool {

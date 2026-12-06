@@ -126,6 +126,7 @@ dependencies = [
  "mochios-posix-protocol",
  "mochios-viewkit-gpu-protocol",
  "serde_json",
+ "toml",
  "viewkit",
 ]
 
