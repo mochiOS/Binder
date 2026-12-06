@@ -170,19 +170,9 @@ pub(super) enum PendingActivationStep {
     Launch(AppInfo),
 }
 
-pub(crate) struct AppLibraryLayer<C> {
-    content: C,
-    language: Language,
-    platform: Rc<RefCell<dyn DesktopPlatform>>,
-    windows: State<DesktopWindows>,
-    apps: State<Vec<AppInfo>>,
-    preferences: State<DockPreferences>,
-    open: State<bool>,
-    pending_activation: Rc<RefCell<PendingAppActivation>>,
-    fast_poll_until: Rc<Cell<Option<Instant>>>,
-    launch_failure_states: Rc<
-        RefCell<HashMap<crate::window::WindowId, super::launch_failure::LaunchFailureWindowState>>,
-    >,
+/// Retained for the lifetime of the desktop, including between view rebuilds.
+#[derive(Default)]
+pub(crate) struct AppLibraryInteraction {
     hovered: Cell<Option<usize>>,
     pressed: Cell<Option<usize>>,
     touch: RefCell<Option<(u64, PrimaryTarget)>>,
@@ -196,6 +186,22 @@ pub(crate) struct AppLibraryLayer<C> {
     menu_index: Cell<Option<usize>>,
     menu_position: Cell<Option<Point>>,
     menu_action: Rc<Cell<Option<MenuAction>>>,
+}
+
+pub(crate) struct AppLibraryLayer<C> {
+    content: C,
+    language: Language,
+    platform: Rc<RefCell<dyn DesktopPlatform>>,
+    windows: State<DesktopWindows>,
+    apps: State<Vec<AppInfo>>,
+    preferences: State<DockPreferences>,
+    open: State<bool>,
+    pending_activation: Rc<RefCell<PendingAppActivation>>,
+    fast_poll_until: Rc<Cell<Option<Instant>>>,
+    launch_failure_states: Rc<
+        RefCell<HashMap<crate::window::WindowId, super::launch_failure::LaunchFailureWindowState>>,
+    >,
+    interaction: Rc<AppLibraryInteraction>,
     pin_menu: Menu,
     unpin_menu: Menu,
     icon_cache: super::app_icon::AppIcons,
@@ -213,6 +219,7 @@ where
         apps: State<Vec<AppInfo>>,
         preferences: State<DockPreferences>,
         open: State<bool>,
+        interaction: Rc<AppLibraryInteraction>,
         pending_activation: Rc<RefCell<PendingAppActivation>>,
         fast_poll_until: Rc<Cell<Option<Instant>>>,
         launch_failure_states: Rc<
@@ -221,11 +228,11 @@ where
             >,
         >,
     ) -> Self {
-        let menu_action = Rc::new(Cell::new(None));
-        let open_action = Rc::clone(&menu_action);
-        let pin_action = Rc::clone(&menu_action);
-        let open_unpin_action = Rc::clone(&menu_action);
-        let unpin_action = Rc::clone(&menu_action);
+        let menu_action = &interaction.menu_action;
+        let open_action = Rc::clone(menu_action);
+        let pin_action = Rc::clone(menu_action);
+        let open_unpin_action = Rc::clone(menu_action);
+        let unpin_action = Rc::clone(menu_action);
         Self {
             content,
             language,
@@ -237,19 +244,7 @@ where
             pending_activation,
             fast_poll_until,
             launch_failure_states,
-            hovered: Cell::new(None),
-            pressed: Cell::new(None),
-            touch: RefCell::new(None),
-            selected: Cell::new(None),
-            search: TextFieldInteractionState::new(),
-            keyboard: RefCell::new(LibraryKeyboard::default()),
-            search_touch: Cell::new(None),
-            page: Cell::new(0),
-            page_motion: RefCell::new(PageMotion::default()),
-            was_open: Cell::new(false),
-            menu_index: Cell::new(None),
-            menu_position: Cell::new(None),
-            menu_action,
+            interaction,
             pin_menu: Menu::new()
                 .item(MenuItem::new(language.text("Open", "開く")).on_select(move || {
                     open_action.set(Some(MenuAction::Open));
@@ -302,7 +297,7 @@ where
     }
 
     fn search_field(&self) -> SearchBar {
-        SearchBar::with_interaction(self.search.clone()).placeholder(
+        SearchBar::with_interaction(self.interaction.search.clone()).placeholder(
             self.language.text("Search applications", "アプリケーションを検索"),
         )
     }
@@ -341,7 +336,7 @@ where
     }
 
     fn filtered_indices(&self) -> Vec<usize> {
-        matching_app_indices(&self.apps.get(), &self.search.value())
+        matching_app_indices(&self.apps.get(), &self.interaction.search.value())
     }
 
     fn page_count(&self, filtered: &[usize]) -> usize {
@@ -350,13 +345,13 @@ where
 
     fn clamp_page(&self, filtered: &[usize]) {
         let last_page = self.page_count(filtered).saturating_sub(1);
-        if self.page.get() > last_page {
-            self.page.set(last_page);
+        if self.interaction.page.get() > last_page {
+            self.interaction.page.set(last_page);
         }
     }
 
     fn visible_indices(&self, filtered: &[usize]) -> Vec<usize> {
-        let start = self.page.get().saturating_mul(PAGE_SIZE);
+        let start = self.interaction.page.get().saturating_mul(PAGE_SIZE);
         filtered
             .iter()
             .skip(start)
@@ -367,50 +362,50 @@ where
 
     fn reset_selection(&self) {
         let filtered = self.filtered_indices();
-        self.page.set(0);
-        *self.page_motion.borrow_mut() = PageMotion::default();
-        self.selected.set(filtered.first().copied());
-        self.hovered.set(None);
-        self.pressed.set(None);
-        self.touch.borrow_mut().take();
+        self.interaction.page.set(0);
+        *self.interaction.page_motion.borrow_mut() = PageMotion::default();
+        self.interaction.selected.set(filtered.first().copied());
+        self.interaction.hovered.set(None);
+        self.interaction.pressed.set(None);
+        self.interaction.touch.borrow_mut().take();
         self.close_menu();
     }
 
     fn ensure_open_session(&self) {
-        if self.was_open.replace(true) {
+        if self.interaction.was_open.replace(true) {
             return;
         }
-        self.search.set_value("");
-        self.search.set_focused(true);
-        self.keyboard.borrow_mut().focused = None;
-        self.search_touch.set(None);
+        self.interaction.search.set_value("");
+        self.interaction.search.set_focused(true);
+        self.interaction.keyboard.borrow_mut().focused = None;
+        self.interaction.search_touch.set(None);
         self.reset_selection();
-        self.selected.set(None);
+        self.interaction.selected.set(None);
     }
 
     fn select_page(&self, page: usize) {
         let filtered = self.filtered_indices();
         let last_page = self.page_count(&filtered).saturating_sub(1);
         let page = page.min(last_page);
-        self.page.set(page);
-        self.selected
+        self.interaction.page.set(page);
+        self.interaction.selected
             .set(filtered.get(page.saturating_mul(PAGE_SIZE)).copied());
-        self.hovered.set(None);
-        self.pressed.set(None);
-        self.touch.borrow_mut().take();
+        self.interaction.hovered.set(None);
+        self.interaction.pressed.set(None);
+        self.interaction.touch.borrow_mut().take();
         self.close_menu();
     }
 
     fn move_selection(&self, offset: isize) {
         let filtered = self.filtered_indices();
-        let selected = adjacent_selection(&filtered, self.selected.get(), offset);
-        self.selected.set(selected);
+        let selected = adjacent_selection(&filtered, self.interaction.selected.get(), offset);
+        self.interaction.selected.set(selected);
         if let Some(selected) = selected
             && let Some(position) = filtered.iter().position(|index| *index == selected)
         {
-            self.page.set(position / PAGE_SIZE);
+            self.interaction.page.set(position / PAGE_SIZE);
         }
-        self.hovered.set(None);
+        self.interaction.hovered.set(None);
     }
 
     fn hit_index(&self, panel: Rect, position: Point) -> Option<usize> {
@@ -418,7 +413,7 @@ where
         if !Self::grid_rect(panel, self.page_count(&filtered) > 1).contains(position) {
             return None;
         }
-        let presented = self.page_motion.borrow().position;
+        let presented = self.interaction.page_motion.borrow().position;
         filtered
             .into_iter()
             .enumerate()
@@ -441,7 +436,7 @@ where
     }
 
     fn menu_bounds(&self, bounds: Rect) -> Option<Rect> {
-        let position = self.menu_position.get()?;
+        let position = self.interaction.menu_position.get()?;
         let x = position.x.clamp(
             bounds.origin.x,
             bounds.origin.x + bounds.size.width - MENU_WIDTH,
@@ -454,7 +449,7 @@ where
     }
 
     fn active_menu(&self) -> &Menu {
-        let pinned = self
+        let pinned = self.interaction
             .menu_index
             .get()
             .and_then(|index| self.apps.get().get(index).cloned())
@@ -467,16 +462,16 @@ where
     }
 
     fn close_menu(&self) {
-        self.menu_index.set(None);
-        self.menu_position.set(None);
-        self.menu_action.set(None);
+        self.interaction.menu_index.set(None);
+        self.interaction.menu_position.set(None);
+        self.interaction.menu_action.set(None);
     }
 
     fn apply_menu_action(&self, context: &mut EventContext<'_>, bounds: Rect) {
-        let Some(action) = self.menu_action.replace(None) else {
+        let Some(action) = self.interaction.menu_action.replace(None) else {
             return;
         };
-        let app = self
+        let app = self.interaction
             .menu_index
             .get()
             .and_then(|index| self.apps.get().get(index).cloned());
@@ -507,9 +502,10 @@ where
 
     fn close(&self, context: &mut EventContext<'_>) {
         self.open.set(false);
-        self.keyboard.borrow_mut().focused = None;
-        self.touch.borrow_mut().take();
-        self.pressed.set(None);
+        self.interaction.was_open.set(false);
+        self.interaction.keyboard.borrow_mut().focused = None;
+        self.interaction.touch.borrow_mut().take();
+        self.interaction.pressed.set(None);
         self.close_menu();
         context.set_keyboard_capture(false);
         context.request_redraw();
@@ -520,10 +516,10 @@ where
             return PrimaryTarget::Backdrop;
         }
         if pages > 1 && Self::previous_page_rect(panel).contains(position) {
-            return PrimaryTarget::Page(self.page.get().saturating_sub(1));
+            return PrimaryTarget::Page(self.interaction.page.get().saturating_sub(1));
         }
         if pages > 1 && Self::next_page_rect(panel).contains(position) {
-            return PrimaryTarget::Page(self.page.get().saturating_add(1));
+            return PrimaryTarget::Page(self.interaction.page.get().saturating_add(1));
         }
         self.hit_index(panel, position)
             .and_then(|index| self.apps.with(|apps| {
@@ -541,8 +537,8 @@ where
                 context.request_redraw_in(bounds);
             }
             PrimaryTarget::Application(index, bundle_id) => {
-                self.pressed.set(Some(index));
-                self.selected.set(Some(index));
+                self.interaction.pressed.set(Some(index));
+                self.interaction.selected.set(Some(index));
                 let app = self.apps.with(|apps| apps.get(index)
                     .filter(|app| app.bundle_id == bundle_id).cloned());
                 if let Some(app) = app {
@@ -552,8 +548,8 @@ where
                 }
             }
             PrimaryTarget::Blank => {
-                self.pressed.set(None);
-                self.selected.set(None);
+                self.interaction.pressed.set(None);
+                self.interaction.selected.set(None);
                 context.request_redraw_in(panel);
             }
         }
@@ -562,10 +558,10 @@ where
     fn handle_touch(&self, bounds: Rect, panel: Rect, pages: usize, event: &ViewEvent,
                     context: &mut EventContext<'_>) {
         let ViewEvent::Touch { id, phase, position } = *event else { return };
-        let mut touch = self.touch.borrow_mut();
+        let mut touch = self.interaction.touch.borrow_mut();
         if phase == TouchPhase::Started && touch.is_none() {
             let target = self.primary_target(panel, position, pages);
-            self.pressed.set(match target {
+            self.interaction.pressed.set(match target {
                 PrimaryTarget::Application(index, _) => Some(index),
                 _ => None,
             });
@@ -584,7 +580,7 @@ where
         }
         let (_, target) = touch.take().unwrap();
         drop(touch);
-        self.pressed.set(None);
+        self.interaction.pressed.set(None);
         context.request_redraw_in(panel);
         if phase == TouchPhase::Ended && same_target {
             self.select_primary_target(bounds, panel, target, context);
@@ -642,7 +638,7 @@ where
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         self.content.paint(bounds, context);
         if !self.open.get() {
-            self.was_open.set(false);
+            self.interaction.was_open.set(false);
             self.advance_pending_activation(context);
             return;
         }
@@ -653,7 +649,7 @@ where
             .color(RectangleColor::Custom(context.theme.dialog.backdrop))
             .paint(bounds, context);
         let apps = self.apps.get();
-        let filtered = matching_app_indices(&apps, &self.search.value());
+        let filtered = matching_app_indices(&apps, &self.interaction.search.value());
         self.clamp_page(&filtered);
         let visible = self.visible_indices(&filtered);
         let page_count = self.page_count(&filtered);
@@ -690,11 +686,11 @@ where
         scope.focus_scope = true;
         context.record_accessibility(scope);
         self.search_field().paint(search, context);
-        let mut keyboard = self.keyboard.borrow_mut();
+        let mut keyboard = self.interaction.keyboard.borrow_mut();
         keyboard.targets.clear();
 
-        let (presented, deadline) = self.page_motion.borrow_mut().sample(
-            self.page.get(),
+        let (presented, deadline) = self.interaction.page_motion.borrow_mut().sample(
+            self.interaction.page.get(),
             context.theme.motion.standard,
             Instant::now(),
         );
@@ -715,14 +711,14 @@ where
             let Some(visible_item) = item.intersection(grid) else {
                 continue;
             };
-            let selected = self.selected.get() == Some(app_index);
+            let selected = self.interaction.selected.get() == Some(app_index);
             let focus_ring = keyboard.record(
                 visible_item, KeyboardTarget::Application(app_index), &app.name,
                 Some(&app.bundle_id), true, selected, context,
             );
             if selected || focus_ring {
                 let selected_hovered =
-                    self.hovered.get() == Some(app_index) || self.pressed.get() == Some(app_index);
+                    self.interaction.hovered.get() == Some(app_index) || self.interaction.pressed.get() == Some(app_index);
                 Rectangle::new()
                     .color(RectangleColor::Custom(context.theme.shell.item_enabled))
                     .radius(CornerRadius::Custom(14.0))
@@ -735,7 +731,7 @@ where
                         BorderStyle::None
                     })
                     .paint(item, context);
-            } else if self.hovered.get() == Some(app_index) || self.pressed.get() == Some(app_index)
+            } else if self.interaction.hovered.get() == Some(app_index) || self.interaction.pressed.get() == Some(app_index)
             {
                 Rectangle::new()
                     .color(RectangleColor::Custom(context.theme.shell.item_hover))
@@ -781,7 +777,7 @@ where
                 );
         }
 
-        let page = self.page.get();
+        let page = self.interaction.page.get();
         if page_count > 1 {
             let previous = Self::previous_page_rect(panel);
             let next = Self::next_page_rect(panel);
@@ -851,7 +847,7 @@ where
         context: &mut EventContext<'_>,
     ) -> EventResult {
         if !self.open.get() {
-            self.was_open.set(false);
+            self.interaction.was_open.set(false);
             let result = self.content.handle_event(bounds, event, context);
             if self.open.get() {
                 context.set_keyboard_capture(true);
@@ -912,17 +908,17 @@ where
         match event {
             ViewEvent::KeyboardFocusRequested { bounds: target } => {
                 self.search_field().handle_event(search_bounds, event, context);
-                let mut keyboard = self.keyboard.borrow_mut();
+                let mut keyboard = self.interaction.keyboard.borrow_mut();
                 keyboard.focused = target.and_then(|bounds| keyboard.targets.iter()
                     .find_map(|&(rect, target)| (rect == bounds).then_some(target)));
                 if let Some(KeyboardTarget::Application(index)) = keyboard.focused {
-                    self.selected.set(Some(index));
+                    self.interaction.selected.set(Some(index));
                 }
                 context.request_redraw_in(panel);
                 return EventResult::Consumed;
             }
             ViewEvent::FocusVisibilityChanged { visible } => {
-                self.keyboard.borrow_mut().show_ring = *visible;
+                self.interaction.keyboard.borrow_mut().show_ring = *visible;
                 self.search_field().handle_event(search_bounds, event, context);
                 context.request_redraw_in(panel);
                 return EventResult::Consumed;
@@ -932,11 +928,11 @@ where
         if matches!(event, ViewEvent::KeyPressed { key: Key::Tab, .. }) {
             return EventResult::Ignored;
         }
-        let keyboard_target = self.keyboard.borrow().focused;
+        let keyboard_target = self.interaction.keyboard.borrow().focused;
         if let ViewEvent::KeyPressed { key: Key::Enter | Key::Space, .. } = event {
             match keyboard_target {
-                Some(KeyboardTarget::PreviousPage) => self.select_page(self.page.get().saturating_sub(1)),
-                Some(KeyboardTarget::NextPage) => self.select_page(self.page.get() + 1),
+                Some(KeyboardTarget::PreviousPage) => self.select_page(self.interaction.page.get().saturating_sub(1)),
+                Some(KeyboardTarget::NextPage) => self.select_page(self.interaction.page.get() + 1),
                 Some(KeyboardTarget::Application(index)) => {
                     if let Some(app) = self.apps.with(|apps| apps.get(index).cloned()) {
                         self.activate(&app, context);
@@ -950,32 +946,32 @@ where
             }
         }
         if matches!(event, ViewEvent::TextInput { text } if !text.contains(['\r', '\n']))
-            && !self.search.is_focused()
+            && !self.interaction.search.is_focused()
         {
-            self.keyboard.borrow_mut().focused = None;
-            self.search.set_focused(true);
+            self.interaction.keyboard.borrow_mut().focused = None;
+            self.interaction.search.set_focused(true);
             context.request_keyboard_focus(search_bounds);
         }
         if let ViewEvent::Touch { id, phase, position } = *event {
-            if let Some(owner) = self.search_touch.get() {
+            if let Some(owner) = self.interaction.search_touch.get() {
                 if owner != id {
                     return EventResult::Consumed;
                 }
                 if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                    self.search_touch.set(None);
+                    self.interaction.search_touch.set(None);
                 }
                 return EventResult::Ignored;
             }
             if phase == TouchPhase::Started && search_bounds.contains(position)
-                && self.touch.borrow().is_none()
+                && self.interaction.touch.borrow().is_none()
             {
                 // The dispatcher supplies a pointer to the text field for
                 // the entire primary contact, including a drag outside it.
-                self.search_touch.set(Some(id));
+                self.interaction.search_touch.set(Some(id));
                 return EventResult::Ignored;
             }
         }
-        let previous_query = self.search.value();
+        let previous_query = self.interaction.search.value();
         let editing = match event {
             ViewEvent::PointerPressed { position, .. } => search_bounds.contains(*position),
             ViewEvent::PointerMoved { .. }
@@ -997,7 +993,7 @@ where
         if editing
             && self.search_field().handle_event(search_bounds, event, context).is_consumed()
         {
-            if self.search.value() != previous_query {
+            if self.interaction.search.value() != previous_query {
                 self.reset_selection();
                 context.request_redraw_in(bounds);
             }
@@ -1034,19 +1030,19 @@ where
             ViewEvent::KeyPressed {
                 key: Key::PageUp, ..
             } => {
-                self.select_page(self.page.get().saturating_sub(1));
+                self.select_page(self.interaction.page.get().saturating_sub(1));
                 context.request_redraw_in(bounds);
             }
             ViewEvent::KeyPressed {
                 key: Key::PageDown, ..
             } => {
-                self.select_page(self.page.get().saturating_add(1));
+                self.select_page(self.interaction.page.get().saturating_add(1));
                 context.request_redraw_in(bounds);
             }
             ViewEvent::KeyPressed {
                 key: Key::Enter, ..
             } => {
-                let app = self
+                let app = self.interaction
                     .selected
                     .get()
                     .and_then(|index| self.apps.get().get(index).cloned());
@@ -1055,7 +1051,7 @@ where
                 }
             }
             ViewEvent::TextInput { text } if text.contains(['\r', '\n']) && keyboard_target.is_none() => {
-                let app = self
+                let app = self.interaction
                     .selected
                     .get()
                     .and_then(|index| self.apps.get().get(index).cloned());
@@ -1064,8 +1060,8 @@ where
                 }
             }
             ViewEvent::PointerMoved { position } => {
-                self.hovered.set(self.hit_index(panel, *position));
-                context.set_cursor(if self.hovered.get().is_some() {
+                self.interaction.hovered.set(self.hit_index(panel, *position));
+                context.set_cursor(if self.interaction.hovered.get().is_some() {
                     CursorIcon::Pointer
                 } else {
                     CursorIcon::Default
@@ -1076,7 +1072,7 @@ where
                 position,
                 button: PointerButton::Primary,
             } => {
-                self.touch.borrow_mut().take();
+                self.interaction.touch.borrow_mut().take();
                 let target = self.primary_target(panel, *position, self.page_count(&filtered));
                 self.select_primary_target(bounds, panel, target, context);
             }
@@ -1087,7 +1083,7 @@ where
                 position: _,
                 button: PointerButton::Primary,
             } => {
-                self.pressed.set(None);
+                self.interaction.pressed.set(None);
                 context.request_redraw_in(bounds);
             }
             ViewEvent::PointerPressed {
@@ -1095,10 +1091,10 @@ where
                 button: PointerButton::Secondary,
             } => {
                 if let Some(index) = self.hit_index(panel, *position) {
-                    self.selected.set(Some(index));
-                    self.menu_index.set(Some(index));
-                    self.menu_position.set(Some(*position));
-                    self.menu_action.set(None);
+                    self.interaction.selected.set(Some(index));
+                    self.interaction.menu_index.set(Some(index));
+                    self.interaction.menu_position.set(Some(*position));
+                    self.interaction.menu_action.set(None);
                     context.request_redraw_in(bounds);
                 }
             }
@@ -1106,9 +1102,9 @@ where
                 position, delta_y, ..
             } if panel.contains_rounded(22.0, *position) && *delta_y != 0.0 => {
                 if *delta_y > 0.0 {
-                    self.select_page(self.page.get().saturating_sub(1));
+                    self.select_page(self.interaction.page.get().saturating_sub(1));
                 } else {
-                    self.select_page(self.page.get().saturating_add(1));
+                    self.select_page(self.interaction.page.get().saturating_add(1));
                 }
                 context.request_redraw_in(bounds);
             }
@@ -1181,6 +1177,7 @@ mod tests {
             State::new(Vec::new()),
             State::new(DockPreferences::default()),
             State::new(open),
+            Rc::new(AppLibraryInteraction::default()),
             Rc::new(RefCell::new(PendingAppActivation::default())),
             Rc::new(Cell::new(None)),
             Rc::new(RefCell::new(HashMap::new())),
@@ -1215,6 +1212,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rebuilding_the_desktop_preserves_library_search_and_keyboard_identity() {
+        use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+        let first = input_layer(true, Language::English);
+        first.apps.set(vec![
+            app("Files", "org.mochios.files", "mochiOS"),
+            app("Terminal", "org.mochios.terminal", "mochiOS"),
+        ]);
+        let bounds = Rect::new(0., 0., 1280., 800.);
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut text = TextMeasurer::new();
+        first.handle_event(bounds, &ViewEvent::TextInput { text: "files".into() },
+            &mut EventContext::new(&theme, &theme.typography, &mut text));
+        assert_eq!(first.filtered_indices(), vec![0]);
+
+        let paint = |layer: &AppLibraryLayer<Rectangle>, text: &mut TextMeasurer| {
+            let mut list = DisplayList::new();
+            let mut nodes = Vec::new();
+            layer.paint(bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, text)
+                    .with_accessibility_nodes(&mut nodes));
+            nodes
+        };
+        let original = paint(&first, &mut text);
+        let mut second = input_layer(true, Language::English);
+        second.apps = first.apps.clone();
+        second.interaction = Rc::clone(&first.interaction);
+        let rebuilt = paint(&second, &mut text);
+        assert_eq!(second.filtered_indices(), vec![0], "desktop rebuild reset the query");
+        let identity = |nodes: &[AccessibilityNode]| {
+            nodes.iter().find(|node| node.label.as_deref() == Some("Search applications"))
+                .and_then(|node| node.identity).unwrap()
+        };
+        assert_eq!(identity(&original), identity(&rebuilt));
     }
 
     #[test]
@@ -1387,7 +1420,7 @@ mod tests {
         };
 
         send(1, TouchPhase::Started, files);
-        assert_eq!(layer.pressed.get(), Some(0));
+        assert_eq!(layer.interaction.pressed.get(), Some(0));
         send(2, TouchPhase::Started, terminal);
         send(2, TouchPhase::Ended, terminal);
         assert!(layer.pending_activation.borrow().app.is_none());
@@ -1398,7 +1431,7 @@ mod tests {
 
         send(3, TouchPhase::Started, files);
         send(3, TouchPhase::Cancelled, files);
-        assert!(layer.pressed.get().is_none());
+        assert!(layer.interaction.pressed.get().is_none());
         assert!(layer.pending_activation.borrow().app.is_none());
 
         send(4, TouchPhase::Started, files);

@@ -41,6 +41,7 @@ pub struct BinderApp {
     dock_running_apps: State<Vec<String>>,
     dock_preferences: State<DockPreferences>,
     app_library_open: State<bool>,
+    app_library_interaction: Rc<crate::ui::app_library::AppLibraryInteraction>,
     app_switcher: Rc<RefCell<crate::ui::app_switcher::AppSwitcherState>>,
     spotlight: Rc<RefCell<crate::ui::spotlight::SpotlightState>>,
     pending_app_activation: Rc<RefCell<crate::ui::app_library::PendingAppActivation>>,
@@ -141,6 +142,7 @@ impl App for BinderApp {
             #[cfg(not(target_os = "mochios"))]
             dock_preferences: State::new(DockPreferences::load()),
             app_library_open: State::new(false),
+            app_library_interaction: Rc::default(),
             app_switcher: Rc::new(RefCell::new(
                 crate::ui::app_switcher::AppSwitcherState::default(),
             )),
@@ -262,6 +264,7 @@ impl App for BinderApp {
             self.dock_running_apps.clone(),
             self.dock_preferences.clone(),
             self.app_library_open.clone(),
+            Rc::clone(&self.app_library_interaction),
             Rc::clone(&self.app_switcher),
             Rc::clone(&self.spotlight),
             Rc::clone(&self.pending_app_activation),
