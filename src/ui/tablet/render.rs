@@ -441,49 +441,33 @@ impl TabletShell {
     }
     fn paint_icon(&self, app: &AppInfo, bounds: Rect, context: &mut PaintContext<'_>) {
         let state = self.state.borrow();
-        if let Some((pressed, IconPress::Highlight(_))) = &state.press
+        if let Some((pressed, feedback)) = &state.press
             && *pressed == bounds
         {
-            self.icons.paint(app, bounds, context);
-            paint_icon_press_layer(bounds, context);
-            return;
-        }
-        if let Some((pressed, IconPress::Deform(press))) = &state.press {
-            if *pressed == bounds {
-                let points = viewkit::omochi::rounded_rect_points(
-                    bounds.size.width,
-                    bounds.size.height,
-                    bounds.size.width * 0.3,
-                    8,
-                )
-                .into_iter()
-                .map(|point| Point::new(point.x + bounds.origin.x, point.y + bounds.origin.y))
-                .collect::<Vec<_>>();
-                let sample = press.sample(&points, Instant::now());
-                let (minimum, maximum) = sample
-                    .points
-                    .iter()
-                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), point| {
-                        (low.min(point.x), high.max(point.x))
-                    });
-                let scale = ((maximum - minimum) / bounds.size.width.max(1.0)).clamp(0.92, 1.03);
-                context.with_presentation(
-                    PaintTransform {
-                        anchor: Point::new(
-                            bounds.origin.x + bounds.size.width * 0.5,
-                            bounds.origin.y + bounds.size.height * 0.5,
-                        ),
-                        scale,
-                        offset: Point::default(),
-                        opacity: 1.0,
-                    },
-                    true,
-                    |context| self.icons.paint(app, bounds, context),
-                );
-                return;
+            match feedback.sample(bounds, bounds.size.width * 0.3, Instant::now()) {
+                ShapePressAppearance::StateLayer => {
+                    self.icons.paint(app, bounds, context);
+                    paint_icon_press_layer(bounds, context);
+                }
+                ShapePressAppearance::Scale { factor, .. } => {
+                    context.with_presentation(
+                        PaintTransform {
+                            anchor: Point::new(
+                                bounds.origin.x + bounds.size.width * 0.5,
+                                bounds.origin.y + bounds.size.height * 0.5,
+                            ),
+                            scale: factor,
+                            offset: Point::default(),
+                            opacity: 1.0,
+                        },
+                        true,
+                        |context| self.icons.paint(app, bounds, context),
+                    );
+                }
             }
+        } else {
+            self.icons.paint(app, bounds, context);
         }
-        self.icons.paint(app, bounds, context);
     }
     pub(super) fn notification_bounds(&self, geometry: &Geometry) -> Rect {
         NotificationSheetLayout::new(geometry, &Theme::current()).list
@@ -1376,20 +1360,13 @@ impl TabletShell {
                 );
         }
         let mut state = self.state.borrow_mut();
-        if let Some((bounds, IconPress::Deform(press))) = &state.press {
-            let points = viewkit::omochi::rounded_rect_points(
-                bounds.size.width,
-                bounds.size.height,
-                12.0,
-                8,
-            )
-            .into_iter()
-            .map(|point| Point::new(point.x + bounds.origin.x, point.y + bounds.origin.y))
-            .collect::<Vec<_>>();
-            let sample = press.sample(&points, Instant::now());
-            if sample.animating {
+        if let Some((bounds, feedback)) = &state.press
+            && let ShapePressAppearance::Scale { animating, .. } =
+                feedback.sample(*bounds, 12.0, Instant::now())
+        {
+            if animating {
                 context.request_redraw_at(Instant::now() + std::time::Duration::from_millis(16));
-            } else if !press.is_active() {
+            } else {
                 state.press = None;
             }
         }
@@ -1428,12 +1405,39 @@ mod tests {
         let mut reduced = Theme::LIGHT;
         reduced.motion = reduced.motion.reduced();
         for theme in [Theme::MATERIAL_DARK, reduced] {
-            let press = IconPress::new(&theme, start, now);
-            assert!(matches!(press, IconPress::Highlight(_)));
+            let press = ShapePress::begin(&theme, start, gesture::SLOP, now);
+            assert!(matches!(
+                press.sample(Rect::new(0.0, 0.0, 64.0, 64.0), 12.0, now),
+                ShapePressAppearance::StateLayer
+            ));
             assert!(press.update(Point::new(24.0, 20.0), false, now));
             assert!(!press.update(start, true, now));
             assert!(!press.update(Point::new(35.0, 20.0), false, now));
         }
+    }
+
+    #[test]
+    fn tablet_elastic_feedback_animates_after_release_and_returns_to_rest() {
+        let now = Instant::now();
+        let bounds = Rect::new(10.0, 10.0, 64.0, 64.0);
+        let origin = Point::new(30.0, 30.0);
+        let press = ShapePress::begin(&Theme::LIGHT, origin, gesture::SLOP, now);
+        assert!(matches!(
+            press.sample(bounds, 12.0, now),
+            ShapePressAppearance::Scale { animating: true, .. }
+        ));
+
+        let release = now + Duration::from_millis(50);
+        assert!(press.update(origin, true, release));
+        assert!(matches!(
+            press.sample(bounds, 12.0, release),
+            ShapePressAppearance::Scale { animating: true, .. }
+        ));
+        assert!(matches!(
+            press.sample(bounds, 12.0, release + Duration::from_secs(10)),
+            ShapePressAppearance::Scale { factor, animating: false }
+                if (factor - 1.0).abs() < f32::EPSILON
+        ));
     }
 
     #[test]

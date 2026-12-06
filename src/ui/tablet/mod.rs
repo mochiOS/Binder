@@ -224,47 +224,10 @@ pub(crate) struct TabletState {
     // adapters. Surface remains the authoritative exclusive presentation.
     notification_open: State<bool>,
     control_open: State<bool>,
-    press: Option<(Rect, IconPress)>,
+    press: Option<(Rect, ShapePress)>,
     error: Option<String>,
     keyboard_captured: Cell<bool>,
 }
-enum IconPress {
-    Highlight(Point),
-    Deform(viewkit::omochi::OmochiSurface),
-}
-
-impl IconPress {
-    fn new(theme: &Theme, point: Point, now: Instant) -> Self {
-        if theme.motion.omochi.enabled {
-            let surface = viewkit::omochi::OmochiSurface::new(
-                viewkit::omochi::DEFAULT_MATERIAL,
-                viewkit::omochi::DEFAULT_BURGERS,
-                viewkit::omochi::PullMode::Displacement,
-            );
-            surface.begin_press(point, now);
-            Self::Deform(surface)
-        } else {
-            Self::Highlight(point)
-        }
-    }
-
-    fn update(&self, position: Point, ending: bool, now: Instant) -> bool {
-        match self {
-            Self::Highlight(origin) => {
-                !ending && (position.x - origin.x).hypot(position.y - origin.y) <= gesture::SLOP
-            }
-            Self::Deform(surface) => {
-                if ending {
-                    surface.end_press(now);
-                } else {
-                    surface.move_press(position, now);
-                }
-                true
-            }
-        }
-    }
-}
-
 impl Default for TabletState {
     fn default() -> Self {
         Self {
@@ -1447,7 +1410,8 @@ impl TabletShell {
                     icon.contains(position).then_some(icon)
                 };
                 state.press = bounds.map(|bounds| {
-                    (bounds, IconPress::new(context.theme(), position, now))
+                    let feedback = ShapePress::begin(context.theme(), position, gesture::SLOP, now);
+                    (bounds, feedback)
                 });
             }
         } else if !self.state.borrow().gestures.contains(id) {
