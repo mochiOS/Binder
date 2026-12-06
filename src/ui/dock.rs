@@ -13,7 +13,7 @@ use crate::window::{DesktopWindows, ProcessActivation};
 use viewkit::{
     animation::VisibilityTransition,
     event::{EventContext, EventResult, ViewEvent},
-    platform::PointerButton,
+    platform::{PointerButton, TouchPhase},
     prelude::*,
     view::{Constraints, MeasureContext, PaintContext},
 };
@@ -74,6 +74,17 @@ impl DockVisibility {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct DockPress {
+    index: Cell<Option<usize>>,
+    touch: RefCell<Option<DockTouch>>,
+}
+
+struct DockTouch {
+    id: u64,
+    bundle_id: Option<String>,
+}
+
 pub(crate) struct DockLayer<C> {
     content: C,
     language: Language,
@@ -81,7 +92,7 @@ pub(crate) struct DockLayer<C> {
     windows: State<DesktopWindows>,
     apps: State<Vec<AppInfo>>,
     hovered: Rc<Cell<Option<usize>>>,
-    pressed: Rc<Cell<Option<usize>>>,
+    pressed: Rc<DockPress>,
     pointer: Rc<Cell<Option<Point>>>,
     cursor_position: Rc<Cell<Option<Point>>>,
     visibility: Rc<RefCell<DockVisibility>>,
@@ -114,7 +125,7 @@ where
         windows: State<DesktopWindows>,
         apps: State<Vec<AppInfo>>,
         hovered: Rc<Cell<Option<usize>>>,
-        pressed: Rc<Cell<Option<usize>>>,
+        pressed: Rc<DockPress>,
         pointer: Rc<Cell<Option<Point>>>,
         cursor_position: Rc<Cell<Option<Point>>>,
         visibility: Rc<RefCell<DockVisibility>>,
@@ -463,7 +474,7 @@ where
         self.menu_action_requested.set(None);
         self.hovered.set(None);
         self.pointer.set(None);
-        self.pressed.set(None);
+        self.pressed.index.set(None);
         self.request_dock_redraw(bounds, previous_hovered, None, context);
     }
 
@@ -474,9 +485,64 @@ where
         self.menu_action_requested.set(None);
         self.hovered.set(Some(index));
         self.pointer.set(self.pointer_for_hit(Some(index)));
-        self.pressed.set(None);
+        self.pressed.index.set(None);
         self.request_menu_redraw(bounds, context);
         self.request_dock_redraw(bounds, previous_hovered, Some(index), context);
+    }
+
+    fn handle_touch(
+        &self,
+        bounds: Rect,
+        id: u64,
+        phase: TouchPhase,
+        position: Point,
+        context: &mut EventContext<'_>,
+    ) -> EventResult {
+        let inside = self.is_inside_dock(position);
+        let mut touch = self.pressed.touch.borrow_mut();
+        if touch.is_none() {
+            if phase != TouchPhase::Started || !inside {
+                return EventResult::Ignored;
+            }
+            let hit = self.hit_index(position);
+            let bundle_id = hit.and_then(|index| {
+                self.dock_apps().get(index).map(|app| app.bundle_id.clone())
+            });
+            *touch = Some(DockTouch { id, bundle_id });
+            self.dragged_pin.set(None);
+            self.drag_did_move.set(false);
+            let previous = self.pressed.index.replace(hit);
+            self.request_dock_redraw(bounds, previous, hit, context);
+            return EventResult::Consumed;
+        }
+
+        let Some(contact) = touch.as_mut().filter(|contact| contact.id == id) else {
+            return if inside { EventResult::Consumed } else { EventResult::Ignored };
+        };
+        let hit = self.hit_index(position).filter(|&index| {
+            contact.bundle_id.as_ref().is_some_and(|bundle_id| {
+                self.dock_apps().get(index).is_some_and(|app| &app.bundle_id == bundle_id)
+            })
+        });
+        match phase {
+            TouchPhase::Started => {}
+            TouchPhase::Moved if hit.is_some() => {}
+            TouchPhase::Moved => {
+                contact.bundle_id = None;
+                let previous = self.pressed.index.take();
+                self.request_dock_redraw(bounds, previous, None, context);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                *touch = None;
+                drop(touch);
+                let previous = self.pressed.index.take();
+                if phase == TouchPhase::Ended && let Some(index) = hit {
+                    self.activate_with_redraw(index, context);
+                }
+                self.request_dock_redraw(bounds, previous, hit, context);
+            }
+        }
+        EventResult::Consumed
     }
 
     fn activate_with_redraw(&self, index: usize, context: &mut EventContext<'_>) {
@@ -807,7 +873,7 @@ where
 
         let hovered = self.hovered.get();
 
-        let pressed = self.pressed.get();
+        let pressed = self.pressed.index.get();
 
         let pointer = self.pointer.get();
         let motion_enabled = !context.theme.motion.standard.duration.is_zero();
@@ -902,12 +968,22 @@ where
             }
             _ => {}
         }
-        if let ViewEvent::Touch { position, .. } = event {
-            if self.menu_bounds(bounds).is_some() || self.is_inside_dock(*position) {
-                // Let ViewKit translate the primary contact into the Dock's pointer gesture.
+        if let ViewEvent::Touch { id, phase, position } = *event {
+            if self.menu_bounds(bounds).is_some() {
                 return EventResult::Ignored;
             }
-            return self.content.handle_event(bounds, event, context);
+            let result = self.handle_touch(bounds, id, phase, position, context);
+            return if result.is_consumed() {
+                result
+            } else {
+                self.content.handle_event(bounds, event, context)
+            };
+        }
+        if matches!(event, ViewEvent::FocusChanged { focused: false }) {
+            self.pressed.touch.borrow_mut().take();
+        }
+        if self.pressed.touch.borrow().is_some() && event.position().is_some() {
+            return EventResult::Consumed;
         }
         if let Some(menu_bounds) = self.menu_bounds(bounds) {
             match event {
@@ -1070,7 +1146,7 @@ where
                         if moved {
                             self.drag_did_move.set(true);
                             self.dragged_pin.set(Some(to));
-                            self.pressed.set(Some(to));
+                            self.pressed.index.set(Some(to));
                             context.request_redraw_in(bounds);
                         }
                     }
@@ -1091,7 +1167,7 @@ where
             } => {
                 if self.is_inside_dock(*position) {
                     let hit = self.hit_index(*position);
-                    self.pressed.set(hit);
+                    self.pressed.index.set(hit);
                     self.dragged_pin
                         .set(hit.filter(|index| *index < self.pinned_visible_count()));
                     self.drag_did_move.set(false);
@@ -1126,12 +1202,12 @@ where
                 position,
                 button: PointerButton::Primary,
             } => {
-                let pressed = self.pressed.get();
+                let pressed = self.pressed.index.get();
 
                 let hit = self.hit_index(*position);
 
                 if pressed.is_some() {
-                    self.pressed.set(None);
+                    self.pressed.index.set(None);
 
                     self.dragged_pin.set(None);
                     let drag_did_move = self.drag_did_move.replace(false);
@@ -1156,16 +1232,16 @@ where
 
             ViewEvent::PointerLeft | ViewEvent::FocusChanged { focused: false } => {
                 let previous_hovered = self.hovered.get();
-                let previous_pressed = self.pressed.get();
+                let previous_pressed = self.pressed.index.get();
                 let changed = self.hovered.get().is_some()
-                    || self.pressed.get().is_some()
+                    || self.pressed.index.get().is_some()
                     || self.pointer.get().is_some();
 
                 if self.hovered.get().is_some() {
                     self.hovered.set(None);
                 }
-                if self.pressed.get().is_some() {
-                    self.pressed.set(None);
+                if self.pressed.index.get().is_some() {
+                    self.pressed.index.set(None);
                 }
                 self.dragged_pin.set(None);
                 self.drag_did_move.set(false);
@@ -1284,7 +1360,7 @@ mod visibility_tests {
             State::new(DesktopWindows::default()),
             State::new(Vec::new()),
             Rc::new(Cell::new(None)),
-            Rc::new(Cell::new(None)),
+            Rc::new(DockPress::default()),
             Rc::new(Cell::new(None)),
             Rc::new(Cell::new(None)),
             Rc::new(RefCell::new(DockVisibility::default())),
@@ -1320,20 +1396,57 @@ mod visibility_tests {
             &layer, screen, &PlatformEvent::Touch { id: 1, phase: TouchPhase::Started, x, y },
             &mut context,
         );
-        assert_eq!(layer.pressed.get(), Some(0));
+        assert_eq!(layer.pressed.index.get(), Some(0));
         for phase in [TouchPhase::Started, TouchPhase::Ended] {
             dispatcher.dispatch(
                 &layer, screen, &PlatformEvent::Touch { id: 2, phase, x, y }, &mut context,
             );
         }
         assert!(!layer.app_library_open.get());
-        assert_eq!(layer.pressed.get(), Some(0));
+        assert_eq!(layer.pressed.index.get(), Some(0));
         dispatcher.dispatch(
             &layer, screen, &PlatformEvent::Touch { id: 1, phase: TouchPhase::Ended, x, y },
             &mut context,
         );
         assert!(layer.app_library_open.get());
-        assert!(layer.pressed.get().is_none());
+        assert!(layer.pressed.index.get().is_none());
+    }
+
+    #[test]
+    fn native_dock_tap_owns_its_contact_and_never_needs_a_mouse_release() {
+        use viewkit::{platform::TouchPhase, typography::TextMeasurer};
+
+        let layer = dock_layer(Language::English);
+        let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let dock = layer.base_dock_rect(screen).unwrap();
+        layer.visibility.borrow_mut().painted_rect = Some(dock);
+        let item = layer.item_rect(dock, 0);
+        let icon = Point::new(
+            item.origin.x + item.size.width * 0.5,
+            item.origin.y + item.size.height * 0.5,
+        );
+        let outside = Point::new(5.0, 5.0);
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut measurer = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
+        let mut send = |id, phase, position| {
+            let event = ViewEvent::Touch { id, phase, position };
+            assert_eq!(layer.handle_event(screen, &event, &mut context), EventResult::Consumed);
+        };
+
+        send(1, TouchPhase::Started, icon);
+        send(2, TouchPhase::Started, icon);
+        send(2, TouchPhase::Ended, icon);
+        assert!(!layer.app_library_open.get());
+        send(1, TouchPhase::Moved, outside);
+        send(1, TouchPhase::Ended, icon);
+        assert!(!layer.app_library_open.get());
+        send(3, TouchPhase::Started, icon);
+        send(3, TouchPhase::Cancelled, icon);
+        assert!(!layer.app_library_open.get());
+        send(4, TouchPhase::Started, icon);
+        send(4, TouchPhase::Ended, icon);
+        assert!(layer.app_library_open.get());
     }
 
     #[test]

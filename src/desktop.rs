@@ -34,7 +34,7 @@ pub struct BinderApp {
     #[cfg(target_os = "mochios")]
     _startup_preferences: Option<viewkit::dispatch::UiSubscription>,
     dock_hovered_app: Rc<Cell<Option<usize>>>,
-    dock_pressed_app: Rc<Cell<Option<usize>>>,
+    dock_pressed_app: Rc<crate::ui::dock::DockPress>,
     dock_pointer: Rc<Cell<Option<Point>>>,
     dock_visibility: Rc<RefCell<crate::ui::dock::DockVisibility>>,
     status_area_interaction: Rc<crate::ui::status_area::StatusAreaInteraction>,
@@ -129,7 +129,7 @@ impl App for BinderApp {
             #[cfg(target_os = "mochios")]
             _startup_preferences: None,
             dock_hovered_app: Rc::new(Cell::new(None)),
-            dock_pressed_app: Rc::new(Cell::new(None)),
+            dock_pressed_app: Rc::new(crate::ui::dock::DockPress::default()),
             dock_pointer: Rc::new(Cell::new(None)),
             dock_visibility: Rc::new(RefCell::new(crate::ui::dock::DockVisibility::default())),
             status_area_interaction: Rc::new(

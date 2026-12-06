@@ -48,7 +48,7 @@ pub(crate) fn view(
     resize: State<Option<WindowResize>>,
     apps: State<Vec<AppInfo>>,
     dock_hovered: Rc<Cell<Option<usize>>>,
-    dock_pressed: Rc<Cell<Option<usize>>>,
+    dock_pressed: Rc<dock::DockPress>,
     dock_pointer: Rc<Cell<Option<Point>>>,
     dock_visibility: Rc<RefCell<dock::DockVisibility>>,
     dock_running_apps: State<Vec<String>>,
