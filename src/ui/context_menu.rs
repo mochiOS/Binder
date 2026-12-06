@@ -10,10 +10,7 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
-const MENU_WIDTH: f32 = 220.0;
-const MENU_ITEM_HEIGHT: f32 = 34.0;
-const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
-const MENU_PADDING: f32 = 12.0;
+const MENU_MINIMUM_WIDTH: f32 = 220.0;
 const MENU_REDRAW_MARGIN: f32 = 16.0;
 
 pub(crate) struct ContextMenuLayer<C> {
@@ -35,7 +32,7 @@ where
     ) -> Self {
         let selected = Rc::new(Cell::new(None));
         let menu = state.get().as_ref().map(|model| {
-            let mut menu = Menu::new();
+            let mut menu = Menu::new().scrollable();
             for entry in &model.entries {
                 if entry.separator {
                     menu = menu.separator();
@@ -43,13 +40,9 @@ where
                 }
                 let selected_for_item = Rc::clone(&selected);
                 let command_id = entry.command_id;
-                let label = if entry.checked {
-                    format!("\u{2713} {}", entry.label)
-                } else {
-                    entry.label.clone()
-                };
                 menu = menu.item(
-                    MenuItem::new(label)
+                    MenuItem::new(&entry.label)
+                        .checked(entry.checked)
                         .enabled(entry.enabled)
                         .danger(entry.destructive)
                         .on_select(move || selected_for_item.set(Some(command_id))),
@@ -66,22 +59,25 @@ where
         }
     }
 
-    fn menu_bounds(&self, bounds: Rect, model: &ContextMenuModel) -> Rect {
-        let height = model.entries.iter().fold(MENU_PADDING, |height, entry| {
-            height
-                + if entry.separator {
-                    MENU_SEPARATOR_HEIGHT
-                } else {
-                    MENU_ITEM_HEIGHT
-                }
-        });
-        let maximum_x = (bounds.origin.x + bounds.size.width - MENU_WIDTH).max(bounds.origin.x);
-        let maximum_y = (bounds.origin.y + bounds.size.height - height).max(bounds.origin.y);
+    fn menu_bounds(
+        bounds: Rect,
+        position: Point,
+        menu: &Menu,
+        context: &mut MeasureContext<'_>,
+    ) -> Rect {
+        let maximum_width = bounds.size.width.min(context.theme.layout.navigation_sidebar_width * 2.0);
+        let minimum_width = MENU_MINIMUM_WIDTH.min(maximum_width);
+        let size = menu.measure(
+            Constraints::new(Size::new(minimum_width, 0.0), Size::new(maximum_width, bounds.size.height)),
+            context,
+        );
+        let maximum_x = (bounds.origin.x + bounds.size.width - size.width).max(bounds.origin.x);
+        let maximum_y = (bounds.origin.y + bounds.size.height - size.height).max(bounds.origin.y);
         Rect::new(
-            model.position.x.clamp(bounds.origin.x, maximum_x),
-            model.position.y.clamp(bounds.origin.y, maximum_y),
-            MENU_WIDTH,
-            height,
+            position.x.clamp(bounds.origin.x, maximum_x),
+            position.y.clamp(bounds.origin.y, maximum_y),
+            size.width,
+            size.height,
         )
     }
 
@@ -125,7 +121,11 @@ where
         let (Some(model), Some(menu)) = (model.as_ref(), self.menu.as_ref()) else {
             return;
         };
-        let menu_bounds = self.menu_bounds(bounds, model);
+        let menu_bounds = Self::menu_bounds(bounds, model.position, menu, &mut MeasureContext {
+            theme: context.theme,
+            typography: context.typography,
+            text_measurer: &mut *context.text_measurer,
+        });
         let mut focus_scope = AccessibilityNode::new(AccessibilityRole::Group, menu_bounds);
         focus_scope.focus_scope = true;
         context.record_accessibility(focus_scope);
@@ -142,7 +142,9 @@ where
         let (Some(model), Some(menu)) = (model.as_ref(), self.menu.as_ref()) else {
             return self.content.handle_event(bounds, event, context);
         };
-        let menu_bounds = self.menu_bounds(bounds, model);
+        let menu_bounds = Self::menu_bounds(
+            bounds, model.position, menu, &mut context.measure_context(),
+        );
         let dispatch_choice = |context: &mut EventContext<'_>| {
             let result = menu.handle_event(menu_bounds, event, context);
             if let Some(command_id) = self.selected.replace(None) {
@@ -178,6 +180,9 @@ where
                 position,
                 button: PointerButton::Primary,
             } if menu_bounds.contains(*position) => dispatch_choice(context),
+            ViewEvent::Scroll { position, .. } if menu_bounds.contains(*position) => {
+                menu.handle_event(menu_bounds, event, context).merge(EventResult::Consumed)
+            }
             ViewEvent::KeyPressed { .. } => dispatch_choice(context),
             ViewEvent::KeyboardFocusRequested { .. } | ViewEvent::FocusVisibilityChanged { .. } => {
                 menu.handle_event(menu_bounds, event, context).merge(EventResult::Consumed)
@@ -235,6 +240,42 @@ mod tests {
             assert_eq!(self.0.replace(Some((request_id, command_id))), None);
             Ok(())
         }
+    }
+
+    #[test]
+    fn app_menu_measures_large_localized_labels_and_stays_inside_the_screen() {
+        let label = "ファイルを別のアプリケーションで開く";
+        let model = State::new(Some(ContextMenuModel {
+            request_id: 11,
+            position: Point::new(303.0, 254.0),
+            entries: vec![ContextMenuEntry {
+                command_id: 8,
+                label: label.into(),
+                enabled: true,
+                checked: true,
+                destructive: false,
+                separator: false,
+            }],
+        }));
+        let platform = Rc::new(RefCell::new(MenuPlatform(Rc::new(Cell::new(None)))));
+        let layer = ContextMenuLayer::new(Rectangle::new(), platform, model);
+        let theme = Theme::MATERIAL_DARK;
+        let mut typography = theme.typography;
+        typography.label.size = 24.0;
+        typography.label.line_height = 31.0;
+        let viewport = Rect::new(10.0, 20.0, 300.0, 240.0);
+        let mut text = TextMeasurer::new();
+        let mut nodes = Vec::new();
+        let mut display = DisplayList::new();
+        layer.paint(viewport, &mut PaintContext::new(
+            &mut display, &theme, &typography, &mut text,
+        ).with_accessibility_nodes(&mut nodes));
+        let scope = nodes.iter().find(|node| node.focus_scope).unwrap();
+        assert_eq!(viewport.intersection(scope.bounds), Some(scope.bounds));
+        let item = nodes.iter().find(|node| node.role == AccessibilityRole::MenuItem).unwrap();
+        assert_eq!(item.label.as_deref(), Some(label));
+        assert_eq!(item.checked, Some(true));
+        assert!(item.bounds.size.height >= typography.label.line_height * 2.0);
     }
 
     #[test]
