@@ -413,6 +413,16 @@ impl DecorationManager {
     }
 
     pub(super) fn activate(&self, process: ProcessId) -> Result<bool, DecorationError> {
+        if self.work_area.is_none() {
+            let request = wm::activate_desktop_process_request(u64::from(process.0));
+            return match ipc_call_status(self.compositor, &request) {
+                Ok(()) => Ok(true),
+                // Reopen applications without a mapped window. Older
+                // compositors also report EINVAL for an unknown operation.
+                Err(error) if matches!(error.0, syscall::ENOENT | syscall::EINVAL) => Ok(false),
+                Err(error) => Err(error),
+            };
+        }
         let Some(window) = self
             .windows
             .iter()
