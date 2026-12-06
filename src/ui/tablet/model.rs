@@ -1,9 +1,13 @@
 //! Persistent grid coordinates contain identities, never application metadata.
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs, io, path::PathBuf};
+use std::{collections::HashSet, io};
+#[cfg(not(target_os = "mochios"))]
+use std::{fs, path::PathBuf};
 
 pub(super) const ROWS: u32 = 4;
 const MAX_ITEMS: usize = 1024;
+const MAX_BYTES: usize = 256 * 1024;
+const FILE: &str = "tablet-home.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Slot {
@@ -32,41 +36,52 @@ pub(super) struct HomeItem {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct HomeLayout {
-    pub items: Vec<HomeItem>,
+pub(crate) struct HomeLayout {
+    pub(super) items: Vec<HomeItem>,
 }
 
+#[cfg(not(target_os = "mochios"))]
 fn config_path() -> PathBuf {
     if let Some(path) = std::env::var_os("BINDER_HOME_LAYOUT") {
         return PathBuf::from(path);
     }
     if let Some(root) = std::env::var_os("MOCHIOS_PREVIEW_CONFIG_ROOT") {
-        return PathBuf::from(root).join("binder/tablet-home.json");
+        return PathBuf::from(root).join("binder").join(FILE);
     }
-    #[cfg(target_os = "mochios")]
-    {
-        PathBuf::from("/var/config/applications/org.mochios.binder/tablet-home.json")
-    }
-    #[cfg(not(target_os = "mochios"))]
-    {
-        PathBuf::from("/tmp/mochios-binder/tablet-home.json")
-    }
+    PathBuf::from("/tmp/mochios-binder").join(FILE)
 }
 
 impl HomeLayout {
-    pub fn load() -> Self {
-        fs::read_to_string(config_path())
-            .ok()
-            .and_then(|text| Self::parse(&text))
-            .unwrap_or_default()
+    pub(crate) fn load() -> io::Result<Self> {
+        use crate::binder_preferences_file as storage;
+        #[cfg(target_os = "mochios")]
+        let text = storage::read(FILE, MAX_BYTES)?;
+        #[cfg(not(target_os = "mochios"))]
+        let text = storage::read_path(&config_path(), MAX_BYTES)?;
+        Self::from_saved(text.as_deref())
+    }
+
+    fn from_saved(text: Option<&str>) -> io::Result<Self> {
+        match text {
+            Some(text) => Self::parse(text).ok_or_else(|| io::ErrorKind::InvalidData.into()),
+            None => Ok(Self::default()),
+        }
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let path = config_path();
-        fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-        let temporary = path.with_extension("json.new");
-        fs::write(&temporary, self.encode())?;
-        fs::rename(temporary, path)
+        let text = self.encode();
+        #[cfg(target_os = "mochios")]
+        {
+            crate::binder_preferences_file::write(FILE, MAX_BYTES, &text)
+        }
+        #[cfg(not(target_os = "mochios"))]
+        {
+            let path = config_path();
+            fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+            let temporary = path.with_extension("json.new");
+            fs::write(&temporary, text)?;
+            fs::rename(temporary, path)
+        }
     }
 
     fn next_id(&self) -> u64 {
@@ -120,7 +135,13 @@ impl HomeLayout {
         changed
     }
 
-    pub fn move_item(&mut self, id: u64, slot: Slot, combine: bool, folder_name: &str) -> bool {
+    pub(super) fn move_item(
+        &mut self,
+        id: u64,
+        slot: Slot,
+        combine: bool,
+        folder_name: &str,
+    ) -> bool {
         if slot.row >= ROWS || slot.column >= 256 {
             return false;
         }
@@ -170,7 +191,7 @@ impl HomeLayout {
     }
 
     fn parse(text: &str) -> Option<Self> {
-        if text.len() > 256 * 1024 {
+        if text.len() > MAX_BYTES {
             return None;
         }
         let value: Value = serde_json::from_str(text).ok()?;
@@ -267,6 +288,21 @@ mod tests {
         assert!(resisted(-100.0, 1000.0, 800.0) > -100.0);
         assert_eq!(maximum_scroll(800.0, 800.0 / 6.0, 12), 800.0);
     }
+    #[test]
+    fn a_missing_layout_can_be_initialized_but_a_damaged_layout_cannot_be_replaced() {
+        assert_eq!(HomeLayout::from_saved(None).unwrap(), HomeLayout::default());
+        assert_eq!(
+            HomeLayout::from_saved(Some("not json")).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let mut layout = HomeLayout::default();
+        layout.synchronize(["org.test.existing"].into_iter());
+        assert_eq!(
+            HomeLayout::from_saved(Some(&layout.encode())).unwrap(),
+            layout
+        );
+    }
+
     #[test]
     fn folder_placement_round_trips_without_copying_app_metadata() {
         let mut layout = HomeLayout::default();

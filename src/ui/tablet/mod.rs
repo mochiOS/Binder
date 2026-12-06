@@ -12,7 +12,8 @@ use crate::{
     window::{DesktopWindow, DesktopWindows, WindowId},
 };
 use gesture::{Action, Gestures, Origin};
-use model::{HomeLayout, ItemKind, Slot};
+pub(crate) use model::HomeLayout;
+use model::{ItemKind, Slot};
 use render::{Geometry, Hit};
 use std::{
     cell::{Cell, RefCell},
@@ -184,6 +185,7 @@ impl NavigationBar {
 pub(crate) struct TabletState {
     icons: Rc<super::app_icon::AppIcons>,
     layout: HomeLayout,
+    layout_editable: bool,
     surface: Surface,
     previous: Surface,
     sheet: Motion,
@@ -267,7 +269,8 @@ impl Default for TabletState {
     fn default() -> Self {
         Self {
             icons: Rc::new(super::app_icon::AppIcons::default()),
-            layout: HomeLayout::load(),
+            layout: HomeLayout::default(),
+            layout_editable: false,
             surface: Surface::Home,
             previous: Surface::Home,
             sheet: Motion::default(),
@@ -314,6 +317,23 @@ impl Default for TabletState {
 }
 
 impl TabletState {
+    pub(crate) fn apply_home_layout(&mut self, loaded: std::io::Result<HomeLayout>) {
+        match loaded {
+            Ok(layout) => {
+                self.layout = layout;
+                // A catalogue may already have rendered against the provisional
+                // layout. Apply the same catalogue to the persisted positions.
+                self.catalogue.clear();
+                self.layout_editable = true;
+            }
+            Err(error) => {
+                self.layout_editable = false;
+                let english = format!("Home layout could not be loaded: {error}");
+                self.error = Some(Language::current().text(&english, "ホームの配置を読み込めませんでした。").to_owned());
+            }
+        }
+    }
+
     fn clear_gestures(&mut self, now: Instant) {
         if self.gestures.edge_active() && self.surface == Surface::Application {
             self.navigation_bar.finish_gesture(now);
@@ -567,13 +587,11 @@ impl TabletShell {
         {
             let mut state = self.state.borrow_mut();
             if state.catalogue != catalogue {
-                if state
-                    .layout
-                    .synchronize(catalogue.iter().map(String::as_str))
+                if state.layout.synchronize(catalogue.iter().map(String::as_str))
+                    && state.layout_editable
+                    && let Err(error) = state.layout.save()
                 {
-                    if let Err(error) = state.layout.save() {
-                        state.error = Some(format!("Home layout could not be saved: {error}"));
-                    }
+                    state.error = Some(format!("Home layout could not be saved: {error}"));
                 }
                 state.catalogue = catalogue;
             }
@@ -981,12 +999,12 @@ impl TabletShell {
                     }
                 }
             }
-            Action::Edit(id, point) => {
+            Action::Edit(id, point) if self.state.borrow().layout_editable => {
                 let mut state = self.state.borrow_mut();
                 state.editing = true;
                 state.dragged = Some((id, point));
             }
-            Action::Drag(id, point) => {
+            Action::Drag(id, point) if self.state.borrow().layout_editable => {
                 let maximum = self.maximum_scroll(geometry);
                 let mut state = self.state.borrow_mut();
                 state.dragged = Some((id, point));
@@ -1004,7 +1022,7 @@ impl TabletShell {
                     .clamp(0.0, maximum + geometry.canvas.size.width * 0.5);
                 state.scroll.set(next);
             }
-            Action::Drop(id, point) => {
+            Action::Drop(id, point) if self.state.borrow().layout_editable => {
                 let mut state = self.state.borrow_mut();
                 if geometry.dock.contains(point) {
                     let bundle = state.layout.items.iter().find_map(|item| {
@@ -1042,6 +1060,7 @@ impl TabletShell {
                 }
                 state.dragged = None;
             }
+            Action::Edit(_, _) | Action::Drag(_, _) | Action::Drop(_, _) => {}
             Action::Cancel => {
                 let maximum = self.maximum_scroll(geometry);
                 let mut state = self.state.borrow_mut();

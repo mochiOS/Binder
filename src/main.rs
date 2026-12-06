@@ -1,4 +1,5 @@
 mod apps;
+mod binder_preferences_file;
 mod control_center_preferences;
 mod desktop;
 mod dock_preferences;

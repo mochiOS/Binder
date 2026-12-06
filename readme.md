@@ -56,8 +56,10 @@ gesture and overlay state remain transient, with one exclusive overlay scene.
 For `ui-tablet`, home placement survives preview sessions at
 `out/preview/config/binder/tablet-home.json`; `BINDER_HOME_LAYOUT` overrides this
 path for isolated development runs. Preview documents/processes still belong
-to the disposable session. On mochiOS the placement path is
-`/var/config/applications/org.mochios.binder/tablet-home.json`.
+to the disposable session. On mochiOS, tablet placement and Dock pins are saved
+to Binder's private data for the signed-in OS account. The former shared
+configuration serves as a starting point until that account saves its own
+preferences.
 
 On mochiOS, tablet presentation leases existing Kagami windows through the
 capability-checked decoration connection. Logical work areas are converted

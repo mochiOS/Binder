@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+#[cfg(not(target_os = "mochios"))]
 use std::fs;
 use std::io;
 
@@ -8,18 +9,16 @@ const DEFAULT_PINNED: [&str; 3] = [
     "org.mochios.settings",
 ];
 
-#[cfg(target_os = "mochios")]
-const CONFIG_PATH: &str = "/var/config/applications/org.mochios.binder/dock.conf";
+const FILE: &str = "dock.conf";
+const MAX_BYTES: usize = 256 * 1024;
 
 #[cfg(not(target_os = "mochios"))]
-const CONFIG_PATH: &str = "/tmp/mochios-binder/dock.conf";
-
 fn config_path() -> std::path::PathBuf {
     #[cfg(target_os = "linux")]
     if let Some(root) = std::env::var_os("MOCHIOS_PREVIEW_CONFIG_ROOT") {
-        return std::path::PathBuf::from(root).join("binder/dock.conf");
+        return std::path::PathBuf::from(root).join("binder").join(FILE);
     }
-    CONFIG_PATH.into()
+    std::path::Path::new("/tmp/mochios-binder").join(FILE)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,10 +46,27 @@ impl DockPreferences {
     }
 
     pub(crate) fn load() -> Self {
-        fs::read_to_string(config_path())
-            .ok()
-            .map(|text| Self::parse(&text))
-            .unwrap_or_default()
+        use crate::binder_preferences_file as storage;
+        #[cfg(target_os = "mochios")]
+        let text = storage::read(FILE, MAX_BYTES);
+        #[cfg(not(target_os = "mochios"))]
+        let text = storage::read_path(&config_path(), MAX_BYTES);
+        match text {
+            Ok(Some(text)) => Self::parse(&text),
+            Ok(None) => Self::default(),
+            Err(error) => {
+                #[cfg(target_os = "mochios")]
+                let _ = mochi_user_platform::logger::write_status_fmt(format_args!(
+                    "Binder.app: could not read Dock preferences: {error}\n"
+                ));
+                #[cfg(not(target_os = "mochios"))]
+                eprintln!("Binder.app: could not read Dock preferences: {error}");
+                Self {
+                    loading: true,
+                    ..Self::default()
+                }
+            }
+        }
     }
 
     pub(crate) fn pinned(&self) -> &[String] {
@@ -107,21 +123,18 @@ impl DockPreferences {
         if self.loading {
             return Ok(());
         }
-        let path = &config_path();
-        let Some(parent) = path.parent() else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid Dock config path",
-            ));
-        };
-        match fs::create_dir_all(parent) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
         let mut contents = self.pinned.join("\n");
         contents.push('\n');
-        fs::write(path, contents)
+        #[cfg(target_os = "mochios")]
+        {
+            crate::binder_preferences_file::write(FILE, MAX_BYTES, &contents)
+        }
+        #[cfg(not(target_os = "mochios"))]
+        {
+            let path = config_path();
+            fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+            fs::write(path, contents)
+        }
     }
 
     fn parse(text: &str) -> Self {

@@ -28,13 +28,20 @@ impl Preferences {
 pub(super) fn load(
     dock: State<DockPreferences>,
     control_center: Rc<RefCell<ControlCenterPreferences>>,
+    tablet: Option<Rc<RefCell<crate::ui::tablet::TabletState>>>,
 ) -> std::io::Result<viewkit::dispatch::UiSubscription> {
     use std::{io, sync::mpsc};
     use viewkit::dispatch::UiSubscription;
 
-    let (ready, results) = mpsc::sync_channel::<Preferences>(1);
+    use crate::ui::tablet::HomeLayout;
+
+    let load_tablet = tablet.is_some();
+    let (ready, results) = mpsc::sync_channel::<(Preferences, Option<io::Result<HomeLayout>>)>(1);
     let subscription = UiSubscription::new(move || {
-        if let Ok(loaded) = results.try_recv() {
+        if let Ok((loaded, home)) = results.try_recv() {
+            if let (Some(tablet), Some(home)) = (&tablet, home) {
+                tablet.borrow_mut().apply_home_layout(home);
+            }
             loaded.apply(&dock, &control_center);
         }
     })
@@ -44,10 +51,13 @@ pub(super) fn load(
         .name("binder-preferences".into())
         .spawn(move || {
             if ready
-                .send(Preferences {
-                    dock: DockPreferences::load(),
-                    control_center: ControlCenterPreferences::load(),
-                })
+                .send((
+                    Preferences {
+                        dock: DockPreferences::load(),
+                        control_center: ControlCenterPreferences::load(),
+                    },
+                    load_tablet.then(HomeLayout::load),
+                ))
                 .is_ok()
             {
                 notify.notify();

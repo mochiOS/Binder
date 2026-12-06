@@ -91,10 +91,16 @@ impl App for BinderApp {
         {
             startup.queue(app);
         }
+        let shell_mode = crate::shell::ShellMode::current();
+        let tablet = Rc::new(RefCell::new(crate::ui::tablet::TabletState::default()));
+        #[cfg(not(target_os = "mochios"))]
+        if shell_mode == crate::shell::ShellMode::Tablet {
+            tablet.borrow_mut().apply_home_layout(crate::ui::tablet::HomeLayout::load());
+        }
         Self {
-            shell_mode: crate::shell::ShellMode::current(),
+            shell_mode,
             app_icons: crate::ui::AppIcons::default(),
-            tablet: Rc::new(RefCell::new(crate::ui::tablet::TabletState::default())),
+            tablet,
             platform,
             system_bar: State::new(system_bar),
             mochios_menu_open: State::new(false),
@@ -187,6 +193,7 @@ impl App for BinderApp {
         match crate::startup_preferences::load(
             self.dock_preferences.clone(),
             Rc::clone(&self.control_center_preferences),
+            (self.shell_mode == crate::shell::ShellMode::Tablet).then(|| Rc::clone(&self.tablet)),
         ) {
             Ok(subscription) => self._startup_preferences = Some(subscription),
             Err(error) => {
@@ -195,6 +202,9 @@ impl App for BinderApp {
                 ));
                 self.dock_preferences.set_if_changed(DockPreferences::load());
                 *self.control_center_preferences.borrow_mut() = ControlCenterPreferences::load();
+                if self.shell_mode == crate::shell::ShellMode::Tablet {
+                    self.tablet.borrow_mut().apply_home_layout(crate::ui::tablet::HomeLayout::load());
+                }
             }
         }
     }
