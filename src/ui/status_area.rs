@@ -755,6 +755,7 @@ mod tests {
                 role: focus::Role::TextField,
                 flags: focus::ENABLED,
                 label: String::from("Search Settings"),
+                range: None,
             });
         });
         let shown = draw();

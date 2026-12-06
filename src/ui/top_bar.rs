@@ -1077,6 +1077,7 @@ fn focus_feedback_label(state: &SystemBarState) -> Option<String> {
         focus::Role::ListItem | focus::Role::TreeItem => language.text("Item", "項目"),
         focus::Role::RadioButton => language.text("Radio button", "ラジオボタン"),
         focus::Role::Slider => language.text("Slider", "スライダー"),
+        focus::Role::Separator => language.text("Divider", "分割バー"),
         focus::Role::Switch => language.text("Switch", "スイッチ"),
         focus::Role::Tab => language.text("Tab", "タブ"),
         focus::Role::TextField => language.text("Text field", "テキスト入力欄"),
@@ -1085,6 +1086,10 @@ fn focus_feedback_label(state: &SystemBarState) -> Option<String> {
     let mut description = if feedback.label.is_empty() { role.to_owned() } else {
         format!("{} · {role}", feedback.label)
     };
+    if let Some(range) = feedback.range {
+        let unit = if feedback.role == focus::Role::Separator { " px" } else { "" };
+        description.push_str(&format!(" · {}{unit}", range.value()));
+    }
     if feedback.flags & focus::CHECKABLE != 0 {
         let state = if feedback.flags & focus::CHECKED != 0 {
             language.text("On", "オン")
@@ -1120,11 +1125,27 @@ fn focus_feedback_describes_a_control_and_its_state_in_the_current_language() {
     let mut state = SystemBarState {
         focus_feedback: Some(crate::platform::FocusFeedback {
             role: focus::Role::Switch, flags: focus::ENABLED | focus::CHECKABLE | focus::CHECKED,
-            label: "Wi-Fi".into(),
+            label: "Wi-Fi".into(), range: None,
         }),
         ..SystemBarState::default()
     };
     assert_eq!(focus_feedback_label(&state).as_deref(), Some("Wi-Fi · Switch · On"));
     state.interface_language = Some(Language::Japanese);
     assert_eq!(focus_feedback_label(&state).as_deref(), Some("Wi-Fi · スイッチ · オン"));
+
+    state.focus_feedback = Some(crate::platform::FocusFeedback {
+        role: focus::Role::Separator,
+        flags: focus::ENABLED,
+        label: "サイドバー".into(),
+        range: focus::NumericRange::new(160.0, 380.0, 273.5),
+    });
+    assert_eq!(focus_feedback_label(&state).as_deref(), Some("サイドバー · 分割バー · 273.5 px"));
+    state.interface_language = Some(Language::English);
+    state.focus_feedback = Some(crate::platform::FocusFeedback {
+        role: focus::Role::Slider,
+        flags: focus::ENABLED,
+        label: "Text size".into(),
+        range: focus::NumericRange::new(11.0, 24.0, 22.0),
+    });
+    assert_eq!(focus_feedback_label(&state).as_deref(), Some("Text size · Slider · 22"));
 }

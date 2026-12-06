@@ -251,6 +251,7 @@ pub struct FocusFeedback {
     pub role: mochios_viewkit_gpu_protocol::accessibility_focus::Role,
     pub flags: u8,
     pub label: String,
+    pub range: Option<mochios_viewkit_gpu_protocol::accessibility_focus::NumericRange>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

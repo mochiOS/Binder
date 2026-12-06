@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{cell::Cell, fmt};
 
 use mochi_user_platform as platform;
 use mochi_user_syscall as syscall;
@@ -120,6 +120,7 @@ impl Decoration {
 
 pub(super) struct DecorationManager {
     compositor: u64,
+    accessibility_version: Cell<accessibility::Version>,
     metadata_endpoint: u64,
     decorations: Vec<Decoration>,
     title_text: Option<TextMeasurer>,
@@ -264,8 +265,23 @@ impl DecorationManager {
     }
 
     pub(super) fn accessibility_focus(&self) -> Result<Option<crate::platform::FocusFeedback>, DecorationError> {
+        let version = self.accessibility_version.get();
+        let result = self.query_focus(version);
+        if version == accessibility::Version::V2
+            && matches!(result, Err(DecorationError(status)) if status == syscall::EINVAL.wrapping_neg())
+        {
+            self.accessibility_version.set(accessibility::Version::V1);
+            return self.query_focus(accessibility::Version::V1);
+        }
+        result
+    }
+
+    fn query_focus(
+        &self,
+        version: accessibility::Version,
+    ) -> Result<Option<crate::platform::FocusFeedback>, DecorationError> {
         let mut reply = [0; accessibility::MAX_MESSAGE];
-        let request = accessibility::query();
+        let request = accessibility::query(version);
         let message = syscall_result(syscall::call5(
             syscall::SyscallNumber::IpcCall, self.compositor, request.as_ptr() as u64,
             request.len() as u64, reply.as_mut_ptr() as u64, reply.len() as u64,
@@ -277,7 +293,7 @@ impl DecorationManager {
             return Err(DecorationError(status.into()));
         }
         Ok(focus.map(|(_, focus)| crate::platform::FocusFeedback {
-            role: focus.role, flags: focus.flags, label: focus.label.to_owned(),
+            role: focus.role, flags: focus.flags, label: focus.label.to_owned(), range: focus.range,
         }))
     }
 
@@ -500,6 +516,7 @@ impl DecorationManager {
         Ok(Self {
             compositor,
             metadata_endpoint,
+            accessibility_version: Cell::new(accessibility::Version::V2),
             decorations: Vec::new(),
             title_text: None,
             work_area: None,
