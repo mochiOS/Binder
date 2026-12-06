@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use crate::platform::{ContextMenuModel, DesktopPlatform};
 use viewkit::{
+    accessibility::{AccessibilityNode, AccessibilityRole},
     event::{EventContext, EventResult, ViewEvent},
     platform::PointerButton,
     prelude::*,
@@ -124,7 +125,11 @@ where
         let (Some(model), Some(menu)) = (model.as_ref(), self.menu.as_ref()) else {
             return;
         };
-        menu.paint(self.menu_bounds(bounds, model), context);
+        let menu_bounds = self.menu_bounds(bounds, model);
+        let mut focus_scope = AccessibilityNode::new(AccessibilityRole::Group, menu_bounds);
+        focus_scope.focus_scope = true;
+        context.record_accessibility(focus_scope);
+        menu.paint(menu_bounds, context);
     }
 
     fn handle_event(
@@ -138,6 +143,13 @@ where
             return self.content.handle_event(bounds, event, context);
         };
         let menu_bounds = self.menu_bounds(bounds, model);
+        let dispatch_choice = |context: &mut EventContext<'_>| {
+            let result = menu.handle_event(menu_bounds, event, context);
+            if let Some(command_id) = self.selected.replace(None) {
+                self.complete(model.request_id, Some(command_id), bounds, menu_bounds, context);
+            }
+            result.merge(EventResult::Consumed)
+        };
         match event {
             ViewEvent::KeyPressed {
                 key: Key::Escape, ..
@@ -165,18 +177,10 @@ where
             ViewEvent::PointerReleased {
                 position,
                 button: PointerButton::Primary,
-            } if menu_bounds.contains(*position) => {
-                let result = menu.handle_event(menu_bounds, event, context);
-                if let Some(command_id) = self.selected.replace(None) {
-                    self.complete(
-                        model.request_id,
-                        Some(command_id),
-                        bounds,
-                        menu_bounds,
-                        context,
-                    );
-                }
-                result.merge(EventResult::Consumed)
+            } if menu_bounds.contains(*position) => dispatch_choice(context),
+            ViewEvent::KeyPressed { .. } => dispatch_choice(context),
+            ViewEvent::KeyboardFocusRequested { .. } | ViewEvent::FocusVisibilityChanged { .. } => {
+                menu.handle_event(menu_bounds, event, context).merge(EventResult::Consumed)
             }
             ViewEvent::PointerPressed { .. } => {
                 self.complete(model.request_id, None, bounds, menu_bounds, context);
@@ -187,5 +191,94 @@ where
                 .merge(EventResult::Consumed),
             _ => EventResult::Consumed,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{ContextMenuEntry, PlatformError, SystemAction, SystemBarState};
+    use viewkit::{
+        draw_command::DisplayList,
+        event::EventDispatcher,
+        platform::{Key, KeyModifiers, PlatformEvent},
+        theme::Theme,
+        typography::TextMeasurer,
+    };
+
+    type Completion = Rc<Cell<Option<(u64, Option<u32>)>>>;
+
+    struct MenuPlatform(Completion);
+
+    impl DesktopPlatform for MenuPlatform {
+        fn system_bar_state(&self) -> Result<SystemBarState, PlatformError> {
+            Ok(SystemBarState::default())
+        }
+
+        fn open_system_settings(&self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn refresh(&mut self) -> Result<bool, PlatformError> {
+            Ok(false)
+        }
+
+        fn complete_context_menu(
+            &mut self,
+            request_id: u64,
+            command_id: Option<u32>,
+        ) -> Result<(), PlatformError> {
+            assert_eq!(self.0.replace(Some((request_id, command_id))), None);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn app_context_menu_returns_the_keyboard_selected_command_once() {
+        use viewkit::accessibility::AccessibilityNode;
+
+        let completion = Rc::new(Cell::new(None));
+        let platform = Rc::new(RefCell::new(MenuPlatform(completion.clone())));
+        let entries = [(20, "CPU", true), (21, "Unavailable", false), (22, "ネットワーク", true)];
+        let model = State::new(Some(ContextMenuModel {
+            request_id: 31,
+            position: Point::new(20.0, 30.0),
+            entries: entries.into_iter().map(|(command_id, label, enabled)| ContextMenuEntry {
+                command_id,
+                label: label.into(),
+                enabled,
+                checked: command_id == 20,
+                destructive: false,
+                separator: false,
+            }).collect(),
+        }));
+        let layer = ContextMenuLayer::new(Rectangle::new(), platform, model.clone());
+        let bounds = Rect::new(0.0, 0.0, 640.0, 480.0);
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut dispatcher = EventDispatcher::new();
+        let mut display = DisplayList::new();
+        let mut nodes: Vec<AccessibilityNode> = Vec::new();
+        layer.paint(bounds, &mut PaintContext::new(
+            &mut display, &theme, &theme.typography, &mut text,
+        ).with_accessibility_nodes(&mut nodes));
+        assert!(nodes.iter().any(|node| node.focus_scope), "the menu owns keyboard focus");
+        let mut input = EventContext::new(&theme, &theme.typography, &mut text);
+        let pressed = |key| PlatformEvent::KeyPressed {
+            key, modifiers: KeyModifiers::default(),
+        };
+        dispatcher.dispatch(&layer, bounds, &PlatformEvent::Focused(true), &mut input);
+        dispatcher.set_accessibility_nodes(&nodes);
+        dispatcher.dispatch(&layer, bounds, &pressed(Key::ArrowDown), &mut input);
+        dispatcher.set_accessibility_nodes(&nodes);
+        dispatcher.dispatch(&layer, bounds, &pressed(Key::Enter), &mut input);
+        assert_eq!(completion.get(), Some((31, Some(22))));
+        assert!(model.get().is_none());
+        dispatcher.dispatch(&layer, bounds, &pressed(Key::Enter), &mut input);
+        assert_eq!(completion.get(), Some((31, Some(22))));
     }
 }
