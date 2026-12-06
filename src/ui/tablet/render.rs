@@ -1317,6 +1317,7 @@ impl TabletShell {
                 keyboard,
                 geometry.edge.size.height,
                 system.japanese_input,
+                self.language(),
                 context,
             );
         }

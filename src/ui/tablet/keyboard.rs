@@ -1,5 +1,6 @@
 mod placement;
 
+use appcore::localization::Language;
 use placement::{FloatingFrame, Placement};
 use std::{fs, io, io::Read};
 use viewkit::accessibility::{AccessibilityNode, AccessibilityRole};
@@ -7,7 +8,8 @@ use viewkit::event::{EventContext, ViewEvent};
 use viewkit::platform::{CursorIcon, PointerButton, TouchPhase};
 use viewkit::prelude::*;
 use viewkit::software_keyboard::{
-    KeyboardLayout, SoftwareKeyboard, parse_layouts, preferred_layout, save_preferred_layout,
+    KeyboardLabels, KeyboardLayout, KeyboardTray, SoftwareKeyboard, parse_layouts,
+    preferred_layout, save_preferred_layout,
 };
 use viewkit::view::PaintContext;
 
@@ -64,6 +66,24 @@ pub(super) struct Keyboard {
     ids: Vec<String>,
     placement: Placement,
     drag: Option<Drag>,
+}
+
+fn keyboard_labels(language: Language) -> KeyboardLabels {
+    match language {
+        Language::English => KeyboardLabels::ENGLISH,
+        Language::Japanese => KeyboardLabels {
+            shift: "シフト",
+            space: "スペース",
+            convert: "変換",
+            enter: "エンター",
+            backspace: "バックスペース",
+            switch_input: "入力モードを切り替え",
+            switch_layout: "キーボード配列を切り替え",
+            hide: "キーボードを隠す",
+            latin_input: "英数字入力",
+            japanese_input: "日本語入力",
+        },
+    }
 }
 
 impl Keyboard {
@@ -305,20 +325,27 @@ impl Keyboard {
         geometry: KeyboardGeometry,
         footer: f32,
         japanese: bool,
+        language: Language,
         context: &mut PaintContext<'_>,
     ) {
-        let Some((resize, grip)) = geometry.handles() else {
-            self.panel
-                .paint_with_footer(&self.layouts, geometry.keys, footer, japanese, context);
-            return;
+        let tray = if geometry.docked() {
+            KeyboardTray::Docked { footer }
+        } else {
+            KeyboardTray::Floating {
+                bounds: geometry.bounds,
+            }
         };
-        self.panel.paint_floating(
+        self.panel.paint_labeled(
             &self.layouts,
             geometry.keys,
-            geometry.bounds,
+            tray,
             japanese,
+            keyboard_labels(language),
             context,
         );
+        let Some((resize, grip)) = geometry.handles() else {
+            return;
+        };
         let theme = context.theme;
         let color = theme.colors.text_secondary;
         Icon::new(SymbolName::ArrowTopLeft)
@@ -342,7 +369,13 @@ impl Keyboard {
                 ),
                 context,
             );
-        for (bounds, label) in [(resize, "Resize keyboard"), (grip, "Move keyboard")] {
+        for (bounds, label) in [
+            (
+                resize,
+                language.text("Resize keyboard", "キーボードのサイズを変更"),
+            ),
+            (grip, language.text("Move keyboard", "キーボードを移動")),
+        ] {
             let mut node = AccessibilityNode::new(AccessibilityRole::Group, bounds);
             node.label = Some(label.into());
             context.record_accessibility(node);
