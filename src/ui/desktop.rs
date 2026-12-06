@@ -65,6 +65,7 @@ pub(crate) fn view(
         RefCell<HashMap<WindowId, super::launch_failure::LaunchFailureWindowState>>,
     >,
     context_menu: State<Option<ContextMenuModel>>,
+    context_menu_interaction: &super::context_menu::ContextMenuInteraction,
     wallpaper: super::wallpaper::Wallpaper,
     session_user: String,
     icon_cache: super::AppIcons,
@@ -191,7 +192,9 @@ pub(crate) fn view(
         dock_running_apps,
         app_switcher,
     );
-    let root = super::context_menu::ContextMenuLayer::new(root, Rc::clone(&platform), context_menu);
+    let root = super::context_menu::ContextMenuLayer::new(
+        root, Rc::clone(&platform), context_menu, context_menu_interaction,
+    );
     let root = super::control_center::ControlCenterLayer::new(
         root,
         control_center_open.clone(),

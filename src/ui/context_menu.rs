@@ -13,12 +13,58 @@ use viewkit::{
 const MENU_MINIMUM_WIDTH: f32 = 220.0;
 const MENU_REDRAW_MARGIN: f32 = 16.0;
 
+#[derive(Default)]
+pub(crate) struct ContextMenuInteraction {
+    presentation: RefCell<Option<Rc<MenuPresentation>>>,
+}
+
+struct MenuPresentation {
+    model: ContextMenuModel,
+    menu: Menu,
+    selected: Rc<Cell<Option<u32>>>,
+}
+
+impl ContextMenuInteraction {
+    fn presentation(&self, model: Option<ContextMenuModel>) -> Option<Rc<MenuPresentation>> {
+        let mut presentation = self.presentation.borrow_mut();
+        let Some(model) = model else {
+            *presentation = None;
+            return None;
+        };
+        if let Some(current) = presentation.as_ref()
+            && current.model == model
+        {
+            return Some(Rc::clone(current));
+        }
+
+        let selected = Rc::new(Cell::new(None));
+        let mut menu = Menu::new().scrollable();
+        for entry in &model.entries {
+            if entry.separator {
+                menu = menu.separator();
+                continue;
+            }
+            let selected_for_item = Rc::clone(&selected);
+            let command_id = entry.command_id;
+            menu = menu.item(
+                MenuItem::new(&entry.label)
+                    .checked(entry.checked)
+                    .enabled(entry.enabled)
+                    .danger(entry.destructive)
+                    .on_select(move || selected_for_item.set(Some(command_id))),
+            );
+        }
+        let current = Rc::new(MenuPresentation { model, menu, selected });
+        *presentation = Some(Rc::clone(&current));
+        Some(current)
+    }
+}
+
 pub(crate) struct ContextMenuLayer<C> {
     content: C,
     platform: Rc<RefCell<dyn DesktopPlatform>>,
     state: State<Option<ContextMenuModel>>,
-    menu: Option<Menu>,
-    selected: Rc<Cell<Option<u32>>>,
+    presentation: Option<Rc<MenuPresentation>>,
 }
 
 impl<C> ContextMenuLayer<C>
@@ -29,34 +75,17 @@ where
         content: C,
         platform: Rc<RefCell<dyn DesktopPlatform>>,
         state: State<Option<ContextMenuModel>>,
+        interaction: &ContextMenuInteraction,
     ) -> Self {
-        let selected = Rc::new(Cell::new(None));
-        let menu = state.get().as_ref().map(|model| {
-            let mut menu = Menu::new().scrollable();
-            for entry in &model.entries {
-                if entry.separator {
-                    menu = menu.separator();
-                    continue;
-                }
-                let selected_for_item = Rc::clone(&selected);
-                let command_id = entry.command_id;
-                menu = menu.item(
-                    MenuItem::new(&entry.label)
-                        .checked(entry.checked)
-                        .enabled(entry.enabled)
-                        .danger(entry.destructive)
-                        .on_select(move || selected_for_item.set(Some(command_id))),
-                );
-            }
-            menu
-        });
-        Self {
-            content,
-            platform,
-            state,
-            menu,
-            selected,
-        }
+        let presentation = interaction.presentation(state.get());
+        Self { content, platform, state, presentation }
+    }
+
+    fn active_menu(&self) -> Option<&MenuPresentation> {
+        let presentation = self.presentation.as_deref()?;
+        self.state
+            .with(|pending| pending.as_ref() == Some(&presentation.model))
+            .then_some(presentation)
     }
 
     fn menu_bounds(
@@ -97,7 +126,6 @@ where
             eprintln!("failed to complete context menu: {error:?}");
         }
         self.state.set(None);
-        self.selected.set(None);
         context.request_redraw_in(
             menu_bounds
                 .expanded(MENU_REDRAW_MARGIN)
@@ -117,10 +145,10 @@ where
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         self.content.paint(bounds, context);
-        let model = self.state.get();
-        let (Some(model), Some(menu)) = (model.as_ref(), self.menu.as_ref()) else {
+        let Some(presentation) = self.active_menu() else {
             return;
         };
+        let MenuPresentation { model, menu, .. } = presentation;
         let menu_bounds = Self::menu_bounds(bounds, model.position, menu, &mut MeasureContext {
             theme: context.theme,
             typography: context.typography,
@@ -138,16 +166,16 @@ where
         event: &ViewEvent,
         context: &mut EventContext<'_>,
     ) -> EventResult {
-        let model = self.state.get();
-        let (Some(model), Some(menu)) = (model.as_ref(), self.menu.as_ref()) else {
+        let Some(presentation) = self.active_menu() else {
             return self.content.handle_event(bounds, event, context);
         };
+        let MenuPresentation { model, menu, selected } = presentation;
         let menu_bounds = Self::menu_bounds(
             bounds, model.position, menu, &mut context.measure_context(),
         );
         let dispatch_choice = |context: &mut EventContext<'_>| {
             let result = menu.handle_event(menu_bounds, event, context);
-            if let Some(command_id) = self.selected.replace(None) {
+            if let Some(command_id) = selected.replace(None) {
                 self.complete(model.request_id, Some(command_id), bounds, menu_bounds, context);
             }
             result.merge(EventResult::Consumed)
@@ -258,7 +286,8 @@ mod tests {
             }],
         }));
         let platform = Rc::new(RefCell::new(MenuPlatform(Rc::new(Cell::new(None)))));
-        let layer = ContextMenuLayer::new(Rectangle::new(), platform, model);
+        let interaction = ContextMenuInteraction::default();
+        let layer = ContextMenuLayer::new(Rectangle::new(), platform, model, &interaction);
         let theme = Theme::MATERIAL_DARK;
         let mut typography = theme.typography;
         typography.label.size = 24.0;
@@ -279,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn app_context_menu_returns_the_keyboard_selected_command_once() {
+    fn app_context_menu_preserves_keyboard_selection_across_desktop_rebuild() {
         use viewkit::accessibility::AccessibilityNode;
 
         let completion = Rc::new(Cell::new(None));
@@ -297,7 +326,8 @@ mod tests {
                 separator: false,
             }).collect(),
         }));
-        let layer = ContextMenuLayer::new(Rectangle::new(), platform, model.clone());
+        let interaction = ContextMenuInteraction::default();
+        let layer = ContextMenuLayer::new(Rectangle::new(), platform, model.clone(), &interaction);
         let bounds = Rect::new(0.0, 0.0, 640.0, 480.0);
         let theme = Theme::MATERIAL_LIGHT;
         let mut text = TextMeasurer::new();
@@ -314,8 +344,19 @@ mod tests {
         };
         dispatcher.dispatch(&layer, bounds, &PlatformEvent::Focused(true), &mut input);
         dispatcher.set_accessibility_nodes(&nodes);
-        dispatcher.dispatch(&layer, bounds, &pressed(Key::ArrowDown), &mut input);
+        dispatcher.dispatch(&layer, bounds, &pressed(Key::End), &mut input);
         dispatcher.set_accessibility_nodes(&nodes);
+
+        // A clock or system status update can rebuild the desktop between keys.
+        let layer = ContextMenuLayer::new(
+            Rectangle::new(), layer.platform.clone(), model.clone(), &interaction,
+        );
+        nodes.clear();
+        layer.paint(bounds, &mut PaintContext::new(
+            &mut display, &theme, &theme.typography, &mut text,
+        ).with_accessibility_nodes(&mut nodes));
+        dispatcher.set_accessibility_nodes(&nodes);
+        let mut input = EventContext::new(&theme, &theme.typography, &mut text);
         dispatcher.dispatch(&layer, bounds, &pressed(Key::Enter), &mut input);
         assert_eq!(completion.get(), Some((31, Some(22))));
         assert!(model.get().is_none());

@@ -51,6 +51,7 @@ pub struct BinderApp {
     launch_failure_states:
         Rc<RefCell<HashMap<WindowId, crate::ui::launch_failure::LaunchFailureWindowState>>>,
     context_menu: State<Option<ContextMenuModel>>,
+    context_menu_interaction: crate::ui::context_menu::ContextMenuInteraction,
     wallpaper: crate::ui::wallpaper::Wallpaper,
     session_user: String,
 }
@@ -151,6 +152,7 @@ impl App for BinderApp {
             test_window_states: Rc::new(RefCell::new(HashMap::new())),
             launch_failure_states: Rc::new(RefCell::new(HashMap::new())),
             context_menu,
+            context_menu_interaction: Default::default(),
             session_user: crate::session::current_user_label(),
             wallpaper: {
                 #[cfg(target_os = "mochios")]
@@ -269,6 +271,7 @@ impl App for BinderApp {
             Rc::clone(&self.test_window_states),
             Rc::clone(&self.launch_failure_states),
             self.context_menu.clone(),
+            &self.context_menu_interaction,
             self.wallpaper.clone(),
             self.session_user.clone(),
             self.app_icons.clone(),
