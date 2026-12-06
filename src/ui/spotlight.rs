@@ -223,13 +223,11 @@ impl<C: View> SpotlightLayer<C> {
         })
     }
 
-    fn search_field(&self) -> TextField {
-        TextField::with_interaction(self.state.borrow().search.clone())
+    fn search_field(&self) -> SearchBar {
+        SearchBar::with_interaction(self.state.borrow().search.clone())
             .placeholder(self.language.text(
                 "Search apps, files, settings, and actions", "アプリ、ファイル、設定、操作を検索",
             ))
-            .size(TextFieldSize::Large)
-            .leading_symbol(SymbolName::Search)
     }
 
     fn search_geometry(bounds: Rect, context: &MeasureContext<'_>) -> (Rect, Rect) {
@@ -244,10 +242,11 @@ impl<C: View> SpotlightLayer<C> {
         let inset = theme.card.compact_padding;
         let row_width = (width - inset * 2.0).max(0.0);
         let row_x = panel_x + inset;
-        let scale = context.text_measurer.font_scale();
-        let search_growth = context.typography.style(TextRole::Body).line_height * (scale - 1.0).max(0.0);
-        let search_height = (theme.layout.large_control_height + search_growth)
-            .min((available_height - inset * 2.0).max(0.0));
+        let search_height = SearchBar::preferred_height(
+            theme,
+            context.typography.style(TextRole::Body).line_height,
+            context.text_measurer.font_scale(),
+        ).min((available_height - inset * 2.0).max(0.0));
         let search = Rect::new(row_x, panel_y + inset, row_width, search_height);
         (Rect::new(panel_x, panel_y, width, available_height), search)
     }
