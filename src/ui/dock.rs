@@ -60,6 +60,7 @@ pub(crate) struct DockVisibility {
     target_visible: bool,
     started: Instant,
     edge_hover: bool,
+    painted_rect: Option<Rect>,
 }
 
 impl Default for DockVisibility {
@@ -69,6 +70,7 @@ impl Default for DockVisibility {
             target_visible: true,
             started: Instant::now(),
             edge_hover: false,
+            painted_rect: None,
         }
     }
 }
@@ -278,11 +280,8 @@ where
         Some(Rect::new(x, y, width, DOCK_HEIGHT))
     }
 
-    fn dock_rect(&self, bounds: Rect) -> Option<Rect> {
-        let mut dock = self.base_dock_rect(bounds)?;
-        let amount = self.visibility.borrow().amount(Instant::now());
-        dock.origin.y += (1.0 - amount) * (DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + 8.0);
-        Some(dock)
+    fn painted_dock_rect(&self) -> Option<Rect> {
+        self.visibility.borrow().painted_rect
     }
 
     fn overlaps_window(&self, dock: Rect) -> bool {
@@ -381,7 +380,7 @@ where
         second: Option<usize>,
         context: &mut EventContext<'_>,
     ) {
-        let Some(dock) = self.dock_rect(bounds) else {
+        let Some(dock) = self.painted_dock_rect() else {
             return;
         };
         let tooltip_shadow = context.theme().tooltip.shadow.resolve(&context.theme().shadows)
@@ -433,8 +432,8 @@ where
         Rect::new(x, y, DOCK_ITEM_SIZE, DOCK_ITEM_SIZE)
     }
 
-    fn hit_index(&self, bounds: Rect, position: Point) -> Option<usize> {
-        let dock = self.dock_rect(bounds)?;
+    fn hit_index(&self, position: Point) -> Option<usize> {
+        let dock = self.painted_dock_rect()?;
 
         if !Self::dock_interaction_rect(dock).contains(position) {
             return None;
@@ -453,8 +452,8 @@ where
         None
     }
 
-    fn pointer_for_hit(&self, bounds: Rect, hit: Option<usize>) -> Option<Point> {
-        let dock = self.dock_rect(bounds)?;
+    fn pointer_for_hit(&self, hit: Option<usize>) -> Option<Point> {
+        let dock = self.painted_dock_rect()?;
         let item = self.item_rect(dock, hit?);
         Some(Point::new(
             item.origin.x + item.size.width / 2.0,
@@ -462,14 +461,14 @@ where
         ))
     }
 
-    fn is_inside_dock(&self, bounds: Rect, position: Point) -> bool {
-        self.dock_rect(bounds)
+    fn is_inside_dock(&self, position: Point) -> bool {
+        self.painted_dock_rect()
             .is_some_and(|dock| Self::dock_interaction_rect(dock).contains(position))
     }
 
     fn menu_bounds(&self, bounds: Rect) -> Option<Rect> {
         let index = self.menu_index.get()?;
-        let dock = self.dock_rect(bounds)?;
+        let dock = self.painted_dock_rect()?;
         let item = self.item_rect(dock, index);
         let center_x = item.origin.x + item.size.width / 2.0;
         let minimum_x = bounds.origin.x;
@@ -503,7 +502,7 @@ where
         self.menu_index.set(Some(index));
         self.menu_action_requested.set(None);
         self.hovered.set(Some(index));
-        self.pointer.set(self.pointer_for_hit(bounds, Some(index)));
+        self.pointer.set(self.pointer_for_hit(Some(index)));
         self.pressed.set(None);
         self.request_menu_redraw(bounds, context);
         self.request_dock_redraw(bounds, previous_hovered, Some(index), context);
@@ -785,10 +784,13 @@ where
             }
             amount
         };
-        if amount <= 0.001 {
-            return;
-        }
-        let Some(dock) = self.dock_rect(bounds) else {
+        let dock = self.base_dock_rect(bounds).filter(|_| amount > 0.001).map(|mut dock| {
+            dock.origin.y += (1.0 - amount) * (DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + 8.0);
+            dock
+        });
+        // Input and the compositor's region must use the same animation sample.
+        self.visibility.borrow_mut().painted_rect = dock;
+        let Some(dock) = dock else {
             return;
         };
 
@@ -1025,7 +1027,7 @@ where
                             context,
                         );
                     }
-                    if let Some(index) = self.hit_index(bounds, *position) {
+                    if let Some(index) = self.hit_index(*position) {
                         self.open_menu(bounds, index, context);
                     } else {
                         self.close_menu(bounds, context);
@@ -1047,10 +1049,10 @@ where
 
         match event {
             ViewEvent::PointerMoved { position } => {
-                let inside = self.is_inside_dock(bounds, *position);
+                let inside = self.is_inside_dock(*position);
 
                 let hit = if inside {
-                    self.hit_index(bounds, *position)
+                    self.hit_index(*position)
                 } else {
                     None
                 };
@@ -1060,7 +1062,7 @@ where
 
                 if changed {
                     self.hovered.set(hit);
-                    self.pointer.set(self.pointer_for_hit(bounds, hit));
+                    self.pointer.set(self.pointer_for_hit(hit));
                     self.request_dock_redraw(bounds, previous_hovered, hit, context);
                 }
 
@@ -1101,8 +1103,8 @@ where
                 position,
                 button: PointerButton::Primary,
             } => {
-                if self.is_inside_dock(bounds, *position) {
-                    let hit = self.hit_index(bounds, *position);
+                if self.is_inside_dock(*position) {
+                    let hit = self.hit_index(*position);
                     self.pressed.set(hit);
                     self.dragged_pin
                         .set(hit.filter(|index| *index < self.pinned_visible_count()));
@@ -1120,7 +1122,7 @@ where
                 position,
                 button: PointerButton::Secondary,
             } => {
-                if let Some(index) = self.hit_index(bounds, *position) {
+                if let Some(index) = self.hit_index(*position) {
                     if self
                         .dock_apps()
                         .get(index)
@@ -1140,7 +1142,7 @@ where
             } => {
                 let pressed = self.pressed.get();
 
-                let hit = self.hit_index(bounds, *position);
+                let hit = self.hit_index(*position);
 
                 if pressed.is_some() {
                     self.pressed.set(None);
@@ -1159,7 +1161,7 @@ where
                     return EventResult::Consumed;
                 }
 
-                if self.is_inside_dock(bounds, *position) {
+                if self.is_inside_dock(*position) {
                     return EventResult::Consumed;
                 }
 
@@ -1194,7 +1196,7 @@ where
 
             _ => {
                 if let Some(position) = event.position() {
-                    if self.is_inside_dock(bounds, position) {
+                    if self.is_inside_dock(position) {
                         return EventResult::Consumed;
                     }
                 }
@@ -1353,6 +1355,36 @@ mod visibility_tests {
         assert!(visibility.amount(start + DOCK_SLIDE_DURATION) < 0.001);
         visibility.set_target(true, start + DOCK_SLIDE_DURATION);
         assert!(visibility.amount(start + DOCK_SLIDE_DURATION * 2) > 0.999);
+    }
+
+    #[test]
+    fn dock_uses_the_painted_frame_for_hits_when_the_slide_clock_advances() {
+        use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let layer = dock_layer(Language::English);
+            let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
+            let mut display = DisplayList::new();
+            let mut text = TextMeasurer::new();
+            layer.cursor_position.set(Some(Point::new(640.0, 798.0)));
+            let mut paint = PaintContext::new(&mut display, &theme, &theme.typography, &mut text);
+            layer.paint(screen, &mut paint);
+            let dock = layer.painted_dock_rect().unwrap();
+            let item = layer.item_rect(dock, 0);
+            let position = Point::new(item.origin.x + item.size.width / 2.0, item.origin.y + 4.0);
+            assert!(display.input_regions().iter().any(|rect| rect.contains(position)));
+            layer.cursor_position.set(None);
+            layer.visibility.borrow_mut().set_target(false, Instant::now() - DOCK_SLIDE_DURATION * 2);
+            assert_eq!(layer.hit_index(position), Some(0));
+            assert!(layer.is_inside_dock(position));
+
+            display.clear();
+            let mut paint = PaintContext::new(&mut display, &theme, &theme.typography, &mut text);
+            layer.paint(screen, &mut paint);
+            assert!(display.input_regions().iter().all(|rect| !rect.contains(position)));
+            assert_eq!(layer.hit_index(position), None);
+            assert!(!layer.is_inside_dock(position));
+        }
     }
 
     #[test]
