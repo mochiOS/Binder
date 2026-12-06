@@ -9,6 +9,7 @@ use crate::dock_preferences::DockPreferences;
 use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
 use crate::window::DesktopWindows;
 use viewkit::{
+    accessibility::{AccessibilityIdentity, AccessibilityNode, AccessibilityRole},
     components::TextFieldInteractionState,
     event::{EventContext, EventResult, ViewEvent},
     platform::{PointerButton, TouchPhase},
@@ -88,6 +89,57 @@ enum PrimaryTarget {
     Blank,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyboardTarget {
+    Application(usize),
+    PreviousPage,
+    NextPage,
+}
+
+#[derive(Default)]
+struct LibraryKeyboard {
+    targets: Vec<(Rect, KeyboardTarget)>,
+    application_identities: HashMap<String, AccessibilityIdentity>,
+    previous: AccessibilityIdentity,
+    next: AccessibilityIdentity,
+    focused: Option<KeyboardTarget>,
+    show_ring: bool,
+}
+
+impl LibraryKeyboard {
+    fn record(
+        &mut self,
+        bounds: Rect,
+        target: KeyboardTarget,
+        label: &str,
+        bundle_id: Option<&str>,
+        enabled: bool,
+        selected: bool,
+        context: &mut PaintContext<'_>,
+    ) -> bool {
+        let identity = match target {
+            KeyboardTarget::Application(_) => *self.application_identities
+                .entry(bundle_id.expect("application target requires an identifier").to_owned())
+                .or_default(),
+            KeyboardTarget::PreviousPage => self.previous,
+            KeyboardTarget::NextPage => self.next,
+        };
+        let focused = enabled && self.focused == Some(target);
+        if enabled {
+            self.targets.push((bounds, target));
+        }
+        let mut node = AccessibilityNode::new(AccessibilityRole::Button, bounds);
+        node.identity = Some(identity);
+        node.label = Some(label.into());
+        node.enabled = enabled;
+        node.focusable = enabled;
+        node.focused = focused;
+        node.selected = selected;
+        context.record_accessibility(node);
+        focused && self.show_ring
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PendingAppActivation {
     app: Option<AppInfo>,
@@ -136,6 +188,7 @@ pub(crate) struct AppLibraryLayer<C> {
     touch: RefCell<Option<(u64, PrimaryTarget)>>,
     selected: Cell<Option<usize>>,
     search: TextFieldInteractionState,
+    keyboard: RefCell<LibraryKeyboard>,
     search_touch: Cell<Option<u64>>,
     page: Cell<usize>,
     page_motion: RefCell<PageMotion>,
@@ -189,6 +242,7 @@ where
             touch: RefCell::new(None),
             selected: Cell::new(None),
             search: TextFieldInteractionState::new(),
+            keyboard: RefCell::new(LibraryKeyboard::default()),
             search_touch: Cell::new(None),
             page: Cell::new(0),
             page_motion: RefCell::new(PageMotion::default()),
@@ -328,6 +382,7 @@ where
         }
         self.search.set_value("");
         self.search.set_focused(true);
+        self.keyboard.borrow_mut().focused = None;
         self.search_touch.set(None);
         self.reset_selection();
         self.selected.set(None);
@@ -452,6 +507,7 @@ where
 
     fn close(&self, context: &mut EventContext<'_>) {
         self.open.set(false);
+        self.keyboard.borrow_mut().focused = None;
         self.touch.borrow_mut().take();
         self.pressed.set(None);
         self.close_menu();
@@ -628,7 +684,14 @@ where
             Rect::new(title_x, panel.origin.y, search.origin.x - title_x - 16.0, HEADER_HEIGHT),
             context,
         );
+        // The scope uses stable window bounds while filtering changes the panel height.
+        let mut scope = AccessibilityNode::new(AccessibilityRole::Dialog, bounds);
+        scope.label = Some(self.language.text("Applications", "アプリケーション").into());
+        scope.focus_scope = true;
+        context.record_accessibility(scope);
         self.search_field().paint(search, context);
+        let mut keyboard = self.keyboard.borrow_mut();
+        keyboard.targets.clear();
 
         let (presented, deadline) = self.page_motion.borrow_mut().sample(
             self.page.get(),
@@ -649,18 +712,24 @@ where
             let mut item = Self::item_rect(panel, index % PAGE_SIZE);
             item.origin.x +=
                 (index / PAGE_SIZE) as f32 * panel.size.width - presented * panel.size.width;
-            if item.origin.x >= grid.origin.x + grid.size.width
-                || item.origin.x + item.size.width <= grid.origin.x
-            {
+            let Some(visible_item) = item.intersection(grid) else {
                 continue;
-            }
-            if self.selected.get() == Some(app_index) {
+            };
+            let selected = self.selected.get() == Some(app_index);
+            let focus_ring = keyboard.record(
+                visible_item, KeyboardTarget::Application(app_index), &app.name,
+                Some(&app.bundle_id), true, selected, context,
+            );
+            if selected || focus_ring {
                 let selected_hovered =
                     self.hovered.get() == Some(app_index) || self.pressed.get() == Some(app_index);
                 Rectangle::new()
                     .color(RectangleColor::Custom(context.theme.shell.item_enabled))
                     .radius(CornerRadius::Custom(14.0))
-                    .border(if selected_hovered {
+                    .border(if focus_ring {
+                        let tokens = context.theme.button;
+                        BorderStyle::custom(tokens.focus_ring, tokens.focus_ring_width)
+                    } else if selected_hovered {
                         BorderStyle::custom(context.theme.shell.field_border, 1.0)
                     } else {
                         BorderStyle::None
@@ -681,6 +750,7 @@ where
             );
             self.paint_icon(app, icon, context);
             Text::styled(app.name.clone(), TextRole::Caption)
+                .accessibility_hidden(true)
                 .alignment(TextAlignment::Center)
                 .paint(
                     Rect::new(
@@ -715,10 +785,15 @@ where
         if page_count > 1 {
             let previous = Self::previous_page_rect(panel);
             let next = Self::next_page_rect(panel);
-            for (button, enabled, label) in [
-                (previous, page > 0, "<"),
-                (next, page + 1 < page_count, ">"),
+            for (button, enabled, label, target, description) in [
+                (previous, page > 0, "<", KeyboardTarget::PreviousPage,
+                    self.language.text("Previous page", "前のページ")),
+                (next, page + 1 < page_count, ">", KeyboardTarget::NextPage,
+                    self.language.text("Next page", "次のページ")),
             ] {
+                let focus_ring = keyboard.record(
+                    button, target, description, None, enabled, false, context,
+                );
                 Rectangle::new()
                     .color(RectangleColor::Custom(if enabled {
                         context.theme.shell.item_enabled
@@ -726,8 +801,14 @@ where
                         context.theme.shell.item_disabled
                     }))
                     .radius(CornerRadius::Custom(PAGE_BUTTON_SIZE / 2.0))
+                    .border(if focus_ring {
+                        let tokens = context.theme.button;
+                        BorderStyle::custom(tokens.focus_ring, tokens.focus_ring_width)
+                    } else {
+                        BorderStyle::None
+                    })
                     .paint(button, context);
-                Text::styled(label, TextRole::Label)
+                Text::styled(label, TextRole::Label).accessibility_hidden(true)
                     .weight(700)
                     .alignment(TextAlignment::Center)
                     .color(if enabled {
@@ -828,6 +909,53 @@ where
             self.page_count(&filtered) > 1,
         );
         let search_bounds = Self::search_rect(panel, &context.measure_context());
+        match event {
+            ViewEvent::KeyboardFocusRequested { bounds: target } => {
+                self.search_field().handle_event(search_bounds, event, context);
+                let mut keyboard = self.keyboard.borrow_mut();
+                keyboard.focused = target.and_then(|bounds| keyboard.targets.iter()
+                    .find_map(|&(rect, target)| (rect == bounds).then_some(target)));
+                if let Some(KeyboardTarget::Application(index)) = keyboard.focused {
+                    self.selected.set(Some(index));
+                }
+                context.request_redraw_in(panel);
+                return EventResult::Consumed;
+            }
+            ViewEvent::FocusVisibilityChanged { visible } => {
+                self.keyboard.borrow_mut().show_ring = *visible;
+                self.search_field().handle_event(search_bounds, event, context);
+                context.request_redraw_in(panel);
+                return EventResult::Consumed;
+            }
+            _ => {}
+        }
+        if matches!(event, ViewEvent::KeyPressed { key: Key::Tab, .. }) {
+            return EventResult::Ignored;
+        }
+        let keyboard_target = self.keyboard.borrow().focused;
+        if let ViewEvent::KeyPressed { key: Key::Enter | Key::Space, .. } = event {
+            match keyboard_target {
+                Some(KeyboardTarget::PreviousPage) => self.select_page(self.page.get().saturating_sub(1)),
+                Some(KeyboardTarget::NextPage) => self.select_page(self.page.get() + 1),
+                Some(KeyboardTarget::Application(index)) => {
+                    if let Some(app) = self.apps.with(|apps| apps.get(index).cloned()) {
+                        self.activate(&app, context);
+                    }
+                }
+                None => {}
+            }
+            if keyboard_target.is_some() {
+                context.request_redraw_in(bounds);
+                return EventResult::Consumed;
+            }
+        }
+        if matches!(event, ViewEvent::TextInput { text } if !text.contains(['\r', '\n']))
+            && !self.search.is_focused()
+        {
+            self.keyboard.borrow_mut().focused = None;
+            self.search.set_focused(true);
+            context.request_keyboard_focus(search_bounds);
+        }
         if let ViewEvent::Touch { id, phase, position } = *event {
             if let Some(owner) = self.search_touch.get() {
                 if owner != id {
@@ -926,7 +1054,7 @@ where
                     self.activate(&app, context);
                 }
             }
-            ViewEvent::TextInput { text } if text.contains(['\r', '\n']) => {
+            ViewEvent::TextInput { text } if text.contains(['\r', '\n']) && keyboard_target.is_none() => {
                 let app = self
                     .selected
                     .get()
@@ -1086,6 +1214,56 @@ mod tests {
                     assert!(labels.contains(&expected), "missing {expected} in {labels:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn library_focus_stays_in_the_dialog_and_announces_the_selected_application() {
+        use viewkit::{
+            accessibility::AccessibilityRole, draw_command::DisplayList,
+            event::EventDispatcher, platform::PlatformEvent, typography::TextMeasurer,
+        };
+
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let layer = input_layer(true, Language::English);
+            layer.apps.set(vec![
+                app("Files", "org.mochios.files", "mochiOS"),
+                app("Terminal", "org.mochios.terminal", "mochiOS"),
+            ]);
+            let bounds = Rect::new(0., 0., 1280., 800.);
+            let mut text = TextMeasurer::new();
+            let mut dispatcher = EventDispatcher::new();
+            dispatcher.dispatch(&layer, bounds, &PlatformEvent::Focused(true),
+                &mut EventContext::new(&theme, &theme.typography, &mut text));
+            let mut list = DisplayList::new();
+            let mut nodes = Vec::new();
+            layer.paint(bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                    .with_accessibility_nodes(&mut nodes));
+            assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Dialog
+                && node.focus_scope && node.label.as_deref() == Some("Applications")),
+                "the application library must provide a modal focus scope");
+            dispatcher.set_accessibility_nodes(&nodes);
+            let press = |key| PlatformEvent::KeyPressed { key, modifiers: KeyModifiers::default() };
+            dispatcher.dispatch(&layer, bounds, &press(Key::Tab),
+                &mut EventContext::new(&theme, &theme.typography, &mut text));
+            dispatcher.dispatch(&layer, bounds, &press(Key::Tab),
+                &mut EventContext::new(&theme, &theme.typography, &mut text));
+
+            nodes.clear();
+            list.clear();
+            layer.paint(bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text)
+                    .with_accessibility_nodes(&mut nodes));
+            assert!(nodes.iter().any(|node| node.role == AccessibilityRole::Button
+                && node.focused && node.label.as_deref() == Some("Terminal")));
+            assert!(!nodes.iter().any(|node| node.role == AccessibilityRole::TextField
+                && node.focused));
+            dispatcher.dispatch(&layer, bounds, &press(Key::Space),
+                &mut EventContext::new(&theme, &theme.typography, &mut text));
+            assert!(!layer.open.get());
+            assert_eq!(layer.pending_activation.borrow().app.as_ref().unwrap().bundle_id,
+                "org.mochios.terminal");
         }
     }
 
