@@ -11,6 +11,7 @@ use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
 
 use crate::window::{DesktopWindows, ProcessActivation};
 use viewkit::{
+    animation::VisibilityTransition,
     event::{EventContext, EventResult, ViewEvent},
     platform::PointerButton,
     prelude::*,
@@ -30,8 +31,6 @@ const DOCK_PRESS_DROP: f32 = 5.0;
 const DOCK_INTERACTION_TOP_OVERFLOW: f32 = 26.0;
 const DOCK_REDRAW_MARGIN: f32 = 20.0;
 const DOCK_REVEAL_EDGE: f32 = 9.0;
-const DOCK_SLIDE_DURATION: Duration = Duration::from_millis(210);
-const DOCK_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 const NATIVE_OVERLAP_CACHE_INTERVAL: Duration = Duration::from_millis(50);
 const WINDOW_EFFECT_EXTENT: f32 = 20.0;
 const APP_LIBRARY_BUNDLE_ID: &str = "internal:app-library";
@@ -55,51 +54,23 @@ enum DockMenuAction {
     Unpin,
 }
 
+#[derive(Default)]
 pub(crate) struct DockVisibility {
-    amount_from: f32,
-    target_visible: bool,
-    started: Instant,
+    transition: Option<VisibilityTransition>,
     edge_hover: bool,
     painted_rect: Option<Rect>,
 }
 
-impl Default for DockVisibility {
-    fn default() -> Self {
-        Self {
-            amount_from: 1.0,
-            target_visible: true,
-            started: Instant::now(),
-            edge_hover: false,
-            painted_rect: None,
-        }
-    }
-}
-
 impl DockVisibility {
-    fn amount(&self, now: Instant) -> f32 {
-        let progress = (now.saturating_duration_since(self.started).as_secs_f32()
-            / DOCK_SLIDE_DURATION.as_secs_f32())
-        .clamp(0.0, 1.0);
-        let eased = if self.target_visible {
-            1.0 - (1.0 - progress).powi(3)
+    fn sample(&mut self, visible: bool, theme: &Theme, now: Instant) -> (f32, Option<Instant>) {
+        let motion = if self.transition.is_none() {
+            theme.motion.reduced().standard
         } else {
-            progress.powi(3)
+            theme.motion.standard
         };
-        let destination = if self.target_visible { 1.0 } else { 0.0 };
-        self.amount_from + (destination - self.amount_from) * eased
-    }
-
-    fn set_target(&mut self, visible: bool, now: Instant) {
-        if self.target_visible != visible {
-            self.amount_from = self.amount(now);
-            self.target_visible = visible;
-            self.started = now;
-        }
-    }
-
-    fn animating(&self, now: Instant) -> bool {
-        (self.amount_from - if self.target_visible { 1.0 } else { 0.0 }).abs() > 0.001
-            && now.saturating_duration_since(self.started) < DOCK_SLIDE_DURATION
+        self.transition
+            .get_or_insert_with(VisibilityTransition::default)
+            .sample(visible, motion, now)
     }
 }
 
@@ -338,7 +309,7 @@ where
         };
         let mut visibility = self.visibility.borrow_mut();
         let was_hovering = visibility.edge_hover;
-        let can_retain = was_hovering || visibility.amount(Instant::now()) > 0.001;
+        let can_retain = was_hovering || visibility.painted_rect.is_some();
         visibility.edge_hover = position.is_some_and(|position| {
             Self::edge_hover_for_position(bounds, dock, position, can_retain)
         });
@@ -551,8 +522,12 @@ where
         index: usize,
         pointer: Option<Point>,
         pressed: Option<usize>,
+        motion_enabled: bool,
     ) -> DockItemVisual {
         let item = self.item_rect(dock, index);
+        if !motion_enabled {
+            return DockItemVisual { icon: item, influence: 0.0 };
+        }
 
         let influence = Self::magnification_influence(item, pointer);
 
@@ -772,22 +747,20 @@ where
         self.update_edge_hover(bounds, self.cursor_position.get());
         let now = Instant::now();
         let should_show = self.should_show(bounds);
-        let amount = {
-            let mut visibility = self.visibility.borrow_mut();
-            visibility.set_target(should_show, now);
-            let amount = visibility.amount(now);
-            if visibility.animating(now) {
-                context.request_redraw_in_at(
-                    Self::animation_damage(bounds),
-                    now + DOCK_FRAME_INTERVAL,
-                );
-            }
-            amount
-        };
-        let dock = self.base_dock_rect(bounds).filter(|_| amount > 0.001).map(|mut dock| {
-            dock.origin.y += (1.0 - amount) * (DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + 8.0);
-            dock
-        });
+        let (amount, next) = self
+            .visibility
+            .borrow_mut()
+            .sample(should_show, context.theme, now);
+        if let Some(next) = next {
+            context.request_redraw_in_at(Self::animation_damage(bounds), next);
+        }
+        let dock = self
+            .base_dock_rect(bounds)
+            .filter(|_| amount > 0.001)
+            .map(|mut dock| {
+                dock.origin.y += (1.0 - amount) * (DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + 8.0);
+                dock
+            });
         // Input and the compositor's region must use the same animation sample.
         self.visibility.borrow_mut().painted_rect = dock;
         let Some(dock) = dock else {
@@ -837,16 +810,22 @@ where
         let pressed = self.pressed.get();
 
         let pointer = self.pointer.get();
+        let motion_enabled = !context.theme.motion.standard.duration.is_zero();
 
         let mut tooltip: Option<(&AppInfo, Rect)> = None;
 
         for (index, app) in apps.iter().enumerate() {
-            let visual = self.item_visual(dock, index, pointer, pressed);
+            let visual = self.item_visual(dock, index, pointer, pressed, motion_enabled);
             let icon = snap_rect(visual.icon);
 
             if hovered == Some(index) || pressed == Some(index) {
                 let hover = material.item_hover;
-                let opacity = hover.alpha as f32 * (0.7 + 0.3 * visual.influence);
+                let strength = if !motion_enabled && pressed == Some(index) {
+                    1.0
+                } else {
+                    0.7 + 0.3 * visual.influence
+                };
+                let opacity = hover.alpha as f32 * strength;
                 let halo = icon.expanded(3.0);
 
                 Rectangle::new()
@@ -1342,19 +1321,45 @@ mod visibility_tests {
         let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
         assert!(layer.update_edge_hover(screen, Some(Point::new(640.0, 798.0))));
         assert!(layer.update_edge_hover(screen, None));
+        assert!(!layer.update_edge_hover(screen, Some(Point::new(640.0, 785.0))));
+        layer.visibility.borrow_mut().painted_rect = layer.base_dock_rect(screen);
         assert!(layer.update_edge_hover(screen, Some(Point::new(640.0, 785.0))));
     }
 
     #[test]
-    fn dock_slides_offscreen_and_back() {
-        let start = Instant::now();
-        let mut visibility = DockVisibility::default();
-        visibility.set_target(false, start);
-        assert!((visibility.amount(start) - 1.0).abs() < 0.001);
-        assert!(visibility.animating(start));
-        assert!(visibility.amount(start + DOCK_SLIDE_DURATION) < 0.001);
-        visibility.set_target(true, start + DOCK_SLIDE_DURATION);
-        assert!(visibility.amount(start + DOCK_SLIDE_DURATION * 2) > 0.999);
+    fn dock_uses_provider_motion_and_finishes_when_reduced_motion_is_enabled() {
+        for theme in [Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            let now = Instant::now();
+            let middle = now + theme.motion.standard.duration / 2;
+            let end = now + theme.motion.standard.duration;
+            let mut visibility = DockVisibility::default();
+            assert_eq!(visibility.sample(true, &theme, now), (1.0, None));
+            assert!(visibility.sample(false, &theme, now).1.is_some());
+            let (slide, next) = visibility.sample(false, &theme, middle);
+            assert!(slide > 0.0 && slide < 1.0 && next.is_some());
+            assert_eq!(visibility.sample(false, &theme, end), (0.0, None));
+            assert!(visibility.sample(true, &theme, end).1.is_some());
+
+            let mut reduced = theme;
+            reduced.motion = theme.motion.reduced();
+            assert_eq!(visibility.sample(true, &reduced, end), (1.0, None));
+            assert_eq!(visibility.sample(false, &reduced, end), (0.0, None));
+            assert_eq!(visibility.sample(true, &reduced, end), (1.0, None));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_keeps_dock_icons_still_during_hover_and_press() {
+        let layer = dock_layer(Language::English);
+        let dock = layer.base_dock_rect(Rect::new(0.0, 0.0, 1280.0, 800.0)).unwrap();
+        let item = layer.item_rect(dock, 0);
+        let pointer = Some(Point::new(
+            item.origin.x + item.size.width / 2.0,
+            item.origin.y + item.size.height / 2.0,
+        ));
+        assert_ne!(layer.item_visual(dock, 0, pointer, None, true).icon, item);
+        assert_eq!(layer.item_visual(dock, 0, pointer, None, false).icon, item);
+        assert_eq!(layer.item_visual(dock, 0, pointer, Some(0), false).icon, item);
     }
 
     #[test]
@@ -1374,7 +1379,8 @@ mod visibility_tests {
             let position = Point::new(item.origin.x + item.size.width / 2.0, item.origin.y + 4.0);
             assert!(display.input_regions().iter().any(|rect| rect.contains(position)));
             layer.cursor_position.set(None);
-            layer.visibility.borrow_mut().set_target(false, Instant::now() - DOCK_SLIDE_DURATION * 2);
+            let transition_start = Instant::now() - theme.motion.standard.duration * 2;
+            layer.visibility.borrow_mut().sample(false, &theme, transition_start);
             assert_eq!(layer.hit_index(position), Some(0));
             assert!(layer.is_inside_dock(position));
 
