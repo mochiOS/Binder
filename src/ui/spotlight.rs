@@ -114,11 +114,28 @@ struct SpotlightRow {
 struct SpotlightLayout {
     panel: Rect,
     search: Rect,
+    docked_results: Option<(Rect, CornerRadius)>,
     viewport: Rect,
     rows: Vec<SpotlightRow>,
 }
 
 impl SpotlightLayout {
+    fn contains_search(&self, position: Point, theme: &Theme) -> bool {
+        if self.docked_results.is_some() {
+            self.search.contains_rounded(
+                CornerRadius::Full.resolve(&theme.radius, self.search.size.width, self.search.size.height),
+                position,
+            )
+        } else {
+            self.search.contains(position)
+        }
+    }
+
+    fn contains_results(&self, position: Point, theme: &Theme) -> bool {
+        let (bounds, radius) = self.docked_results.unwrap_or((self.panel, theme.surface.floating_radius));
+        bounds.contains_rounded(radius.resolve(&theme.radius, bounds.size.width, bounds.size.height), position)
+    }
+
     fn hit(&self, position: Point) -> Option<usize> {
         self.rows.iter().find(|row| row.bounds.contains(position)).map(|row| row.index)
     }
@@ -239,15 +256,18 @@ impl<C: View> SpotlightLayer<C> {
         let top_margin = theme.layout.top_bar_height + theme.spacing.double_extra_large;
         let panel_y = bounds.origin.y + top_margin;
         let available_height = (bounds.size.height - top_margin - outside_margin).max(0.0);
-        let inset = theme.card.compact_padding;
-        let row_width = (width - inset * 2.0).max(0.0);
-        let row_x = panel_x + inset;
+        let inset = if SearchBar::docked_results_style(theme).is_some() {
+            0.0
+        } else {
+            theme.card.compact_padding
+        };
+        let search_width = (width - inset * 2.0).max(0.0);
         let search_height = SearchBar::preferred_height(
             theme,
             context.typography.style(TextRole::Body).line_height,
             context.text_measurer.font_scale(),
         ).min((available_height - inset * 2.0).max(0.0));
-        let search = Rect::new(row_x, panel_y + inset, row_width, search_height);
+        let search = Rect::new(panel_x + inset, panel_y + inset, search_width, search_height);
         (Rect::new(panel_x, panel_y, width, available_height), search)
     }
 
@@ -264,9 +284,11 @@ impl<C: View> SpotlightLayer<C> {
         let panel_y = panel.origin.y;
         let width = panel.size.width;
         let available_height = panel.size.height;
-        let row_x = search.origin.x;
-        let row_width = search.size.width;
-        let rows_top = search.origin.y + search.size.height + theme.spacing.small;
+        let row_x = panel_x + inset;
+        let row_width = (width - inset * 2.0).max(0.0);
+        let style = SearchBar::docked_results_style(theme);
+        let results_top = search.origin.y + search.size.height + style.map_or(theme.spacing.small, |style| style.gap);
+        let rows_top = results_top + if style.is_some() { inset } else { 0.0 };
         let rows_available = (panel_y + available_height - inset - rows_top).max(0.0);
         let text_x = row_x + theme.list.row_padding + theme.layout.list_leading_size + theme.spacing.medium;
         let text_width = (row_x + row_width - theme.list.row_padding - text_x).max(0.0);
@@ -315,7 +337,12 @@ impl<C: View> SpotlightLayer<C> {
             y += height;
         }
         let panel_height = (rows_bottom + inset - panel_y).min(available_height);
-        SpotlightLayout { panel: Rect::new(panel_x, panel_y, width, panel_height), search, viewport, rows }
+        let panel = Rect::new(panel_x, panel_y, width, panel_height);
+        let docked_results = style.map(|style| {
+            let height = (panel_y + panel_height - results_top).max(0.0);
+            (Rect::new(panel_x, results_top, width, height), style.corner_radius)
+        });
+        SpotlightLayout { panel, search, docked_results, viewport, rows }
     }
 
     fn update_search(&self, search: Rect, event: &ViewEvent, context: &mut EventContext<'_>) {
@@ -350,7 +377,6 @@ impl<C: View> SpotlightLayer<C> {
     fn handle_pointer(&self, bounds: Rect, event: &ViewEvent, context: &mut EventContext<'_>) {
         let results = self.results();
         let layout = self.result_layout(bounds, &results, &mut context.measure_context());
-        let panel = layout.panel;
         let search = layout.search;
         let mut forward_to_search = false;
         match event {
@@ -374,37 +400,28 @@ impl<C: View> SpotlightLayer<C> {
                 } else {
                     CursorIcon::Default
                 });
-                forward_to_search = search.contains(*position);
+                forward_to_search = layout.contains_search(*position, context.theme());
             }
             ViewEvent::PointerPressed {
                 position,
                 button: PointerButton::Primary,
             } => {
                 self.state.borrow_mut().pressed_result = None;
-                if !panel.contains_rounded(
-                    Theme::current().card.radius.resolve(
-                        &Theme::current().radius,
-                        panel.size.width,
-                        panel.size.height,
-                    ),
-                    *position,
-                ) {
-                    self.close(context);
-                } else if search.contains(*position) {
+                if layout.contains_search(*position, context.theme()) {
                     forward_to_search = true;
-                } else {
-                    if let Some(index) = layout.hit(*position) {
-                        let mut state = self.state.borrow_mut();
-                        state.selected = index;
-                        state.pressed_result = Some(results[index].clone());
-                    }
+                } else if !layout.contains_results(*position, context.theme()) {
+                    self.close(context);
+                } else if let Some(index) = layout.hit(*position) {
+                    let mut state = self.state.borrow_mut();
+                    state.selected = index;
+                    state.pressed_result = Some(results[index].clone());
                 }
             }
             ViewEvent::PointerReleased {
                 position,
                 button: PointerButton::Primary,
             } => {
-                if search.contains(*position) {
+                if layout.contains_search(*position, context.theme()) {
                     forward_to_search = true;
                 }
                 let pressed = self.state.borrow_mut().pressed_result.take();
@@ -504,7 +521,9 @@ impl<C: View> View for SpotlightLayer<C> {
         Rectangle::new()
             .color(RectangleColor::Custom(theme.dialog.backdrop))
             .paint(bounds, context);
-        Surface::floating().paint(layout.panel, context);
+        let (surface, radius) = layout.docked_results
+            .unwrap_or((layout.panel, theme.surface.floating_radius));
+        Surface::floating().radius(radius).paint(surface, context);
 
         let mut dialog = AccessibilityNode::new(AccessibilityRole::Dialog, layout.panel);
         dialog.label = Some(self.language.text("Search", "検索").into());
@@ -1116,6 +1135,36 @@ mod tests {
         assert!(matches!(activation.borrow_mut().advance(), PendingActivationStep::Launch(app)
             if app.bundle_id == "org.mochios.edit"));
         finish.send(()).unwrap();
+    }
+
+    #[test]
+    fn material_docked_results_keep_the_gap_and_rounded_hits_outside_both_surfaces() {
+        let state = Rc::new(RefCell::new(SpotlightState::default()));
+        let layer = SpotlightLayer::new(
+            Rectangle::new(), state, Rc::new(RefCell::new(Platform)),
+            State::new(Vec::new()),
+            Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default())),
+            State::new(false), State::new(false), State::new(false), State::new(false),
+        );
+        let theme = Theme::MATERIAL_LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut context = MeasureContext {
+            theme: &theme,
+            typography: &theme.typography,
+            text_measurer: &mut text,
+        };
+        let layout = layer.result_layout(Rect::new(0.0, 0.0, 1280.0, 800.0), &[], &mut context);
+        let (results, _) = layout.docked_results.unwrap();
+        let input_bottom = layout.search.origin.y + layout.search.size.height;
+        assert_eq!(results.origin.y - input_bottom, 2.0);
+        assert_eq!(results.size.width, layout.search.size.width);
+        let center_x = results.origin.x + results.size.width / 2.0;
+        let gap = Point::new(center_x, input_bottom + 1.0);
+        assert!(!layout.contains_search(gap, &theme));
+        assert!(!layout.contains_results(gap, &theme));
+        assert!(!layout.contains_search(layout.search.origin, &theme));
+        assert!(layout.contains_search(Point::new(center_x, input_bottom - 1.0), &theme));
+        assert!(layout.contains_results(Point::new(center_x, results.origin.y + 1.0), &theme));
     }
 
     #[test]
