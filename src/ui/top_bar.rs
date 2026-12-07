@@ -41,6 +41,7 @@ pub(crate) fn view(
 ) -> SystemBar {
     let palette = interaction.borrow().status_palette.clone();
     let hovered = interaction.borrow().status_hovered.clone();
+    let presented_frame = interaction.borrow().status_presented_frame.clone();
     let language = state.with(|value| value.interface_language)
         .unwrap_or(appcore::localization::Language::English);
     let catalog = status_items::catalog(&apps.get());
@@ -146,7 +147,8 @@ pub(crate) fn view(
         preferences,
         palette,
         hovered,
-        presented_frame: Cell::new(None),
+        // Keep the last displayed hit geometry until the replacement tree paints.
+        presented_frame,
     }
 }
 struct StatusEntry {
@@ -164,7 +166,7 @@ pub(crate) struct SystemBar {
     preferences: Rc<RefCell<ControlCenterPreferences>>,
     palette: Rc<Cell<ChromePalette>>,
     hovered: Rc<Cell<bool>>,
-    presented_frame: Cell<Option<Rect>>,
+    presented_frame: Rc<Cell<Option<Rect>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -658,7 +660,7 @@ mod tests {
             preferences: Rc::new(RefCell::new(ControlCenterPreferences::default())),
             palette: Rc::new(Cell::new(ChromePalette::default())),
             hovered: Rc::new(Cell::new(false)),
-            presented_frame: Cell::new(None),
+            presented_frame: Rc::new(Cell::new(None)),
             status: Button::new("")
                 .radius(CornerRadius::Full)
                 .on_click(move || count.set(count.get() + 1)),

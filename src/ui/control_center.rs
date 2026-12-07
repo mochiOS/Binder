@@ -90,6 +90,7 @@ fn navigation_transform(amount: f32, detail: bool, distance: f32) -> PaintTransf
 pub(crate) struct ControlCenterInteraction {
     pub(crate) status_palette: Rc<Cell<super::top_bar::ChromePalette>>,
     pub(crate) status_hovered: Rc<Cell<bool>>,
+    pub(crate) status_presented_frame: Rc<Cell<Option<Rect>>>,
     pub(crate) pending_status_item: Option<String>,
     pub(crate) status_buttons: BTreeMap<String, ButtonInteractionState>,
     edit_button: ButtonInteractionState,
@@ -113,6 +114,7 @@ impl Default for ControlCenterInteraction {
         Self {
             status_palette: Rc::new(Cell::new(Default::default())),
             status_hovered: Rc::new(Cell::new(false)),
+            status_presented_frame: Rc::new(Cell::new(None)),
             pending_status_item: None,
             status_buttons: BTreeMap::new(),
             edit_button: ButtonInteractionState::new(),

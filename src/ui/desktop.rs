@@ -406,6 +406,46 @@ mod pointer_tracker_tests {
     }
 
     #[test]
+    fn desktop_rebuild_preserves_pending_status_click() {
+        let position = Point::new(1220.0, 26.0);
+        let cursor = Rc::new(Cell::new(Some(position)));
+        let controls = State::new(false);
+        let interaction = Rc::new(RefCell::new(
+            super::super::control_center::ControlCenterInteraction::default(),
+        ));
+        let chrome = || Rc::new(top_bar::view(
+            State::new(SystemBarState::default()),
+            State::new(false),
+            controls.clone(),
+            State::new(false),
+            State::new(Vec::new()),
+            Rc::new(RefCell::new(ControlCenterPreferences::default())),
+            interaction.clone(),
+        ));
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let strip = Rect::new(0.0, 0.0, 1280.0, super::super::desktop_metrics::SYSTEM_HEIGHT);
+        let before = chrome();
+        before.set_presented_frame(Some(before.pill(strip)));
+        let theme = Theme::MATERIAL_DARK;
+        let mut text = viewkit::typography::TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+        before.handle_part(1, strip, &ViewEvent::PointerPressed {
+            position, button: viewkit::platform::PointerButton::Primary,
+        }, &mut context);
+        assert!(before.is_hovered());
+
+        let after = chrome();
+        let tracker = PointerTracker::new(ConsumingView, cursor).with_chrome(after.clone());
+        tracker.handle_event(bounds, &ViewEvent::FocusVisibilityChanged { visible: false }, &mut context);
+        after.handle_part(1, strip, &ViewEvent::PointerReleased {
+            position, button: viewkit::platform::PointerButton::Primary,
+        }, &mut context);
+
+        assert!(controls.get(), "the same visible status button still owns the click");
+        assert!(interaction.borrow().pending_status_item.is_some());
+    }
+
+    #[test]
     fn tracks_pointer_even_when_child_consumes_motion() {
         let position = Rc::new(Cell::new(None));
         let layer = PointerTracker::new(ConsumingView, Rc::clone(&position));
