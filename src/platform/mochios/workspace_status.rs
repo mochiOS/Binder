@@ -1,11 +1,4 @@
 //! Bounded workspace status polling. The UI never waits on a workspace IPC read.
-use std::{
-    io,
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
-    thread,
-    time::{Duration, Instant},
-};
-
 use crate::platform::{ControlCenterCard, NotificationSettings, UserNotification};
 
 #[derive(Default)]
@@ -13,54 +6,6 @@ pub(super) struct Snapshot {
     pub cards: Option<Vec<ControlCenterCard>>,
     pub notifications: Option<Vec<UserNotification>>,
     pub notification_settings: Option<NotificationSettings>,
-}
-
-pub(super) struct Reader {
-    requests: SyncSender<u64>,
-    updates: Receiver<(u64, Snapshot)>,
-    generation: u64,
-    pending: bool,
-    next_read: Option<Instant>,
-}
-
-impl Reader {
-    pub(super) fn start(mut read: impl FnMut() -> Snapshot + Send + 'static) -> io::Result<Self> {
-        let (requests, work) = mpsc::sync_channel(1);
-        let (results, updates) = mpsc::sync_channel(1);
-        thread::Builder::new().name("binder-workspace-status".into()).spawn(move || {
-            while let Ok(generation) = work.recv() {
-                if results.send((generation, read())).is_err() {
-                    break;
-                }
-            }
-        })?;
-        Ok(Self { requests, updates, generation: 0, pending: false, next_read: None })
-    }
-
-    pub(super) fn poll(&mut self, now: Instant) -> Option<Snapshot> {
-        let snapshot = match self.updates.try_recv() {
-            Ok((generation, snapshot)) => {
-                self.pending = false;
-                (generation == self.generation).then_some(snapshot)
-            }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => return None,
-        };
-        if !self.pending
-            && self.next_read.is_none_or(|next| now >= next)
-            && self.requests.try_send(self.generation).is_ok()
-        {
-            self.pending = true;
-            self.next_read = Some(now + Duration::from_secs(1));
-        }
-        snapshot
-    }
-
-    // The reply to an earlier read must not overwrite a local mutation.
-    pub(super) fn invalidate(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.next_read = None;
-    }
 }
 
 #[cfg(target_os = "mochios")]
@@ -97,12 +42,14 @@ pub(super) fn read() -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::mochios::status_reader::Reader;
+    use std::{sync::mpsc, thread, time::{Duration, Instant}};
 
     #[test]
     fn a_stalled_workspace_keeps_one_read_in_flight_and_stale_results_are_discarded() {
         let (began, observed) = mpsc::channel();
         let (release, resume) = mpsc::channel();
-        let mut reader = Reader::start(move || {
+        let mut reader = Reader::start("binder-workspace-test", move || {
             began.send(()).unwrap();
             let focus_enabled = resume.recv().unwrap();
             Snapshot {

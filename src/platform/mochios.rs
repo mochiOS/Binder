@@ -23,6 +23,8 @@ mod decoration;
 #[cfg(any(target_os = "mochios", test))]
 mod launch;
 #[cfg(any(target_os = "mochios", test))]
+mod status_reader;
+#[cfg(any(target_os = "mochios", test))]
 mod workspace_status;
 
 use super::{
@@ -88,7 +90,9 @@ pub struct MochiOsPlatform {
     #[cfg(target_os = "mochios")]
     application_catalog: Option<catalog::ApplicationCatalog>,
     #[cfg(target_os = "mochios")]
-    workspace_status: Option<workspace_status::Reader>,
+    workspace_status: Option<status_reader::Reader<workspace_status::Snapshot>>,
+    #[cfg(target_os = "mochios")]
+    network_status: Option<status_reader::Reader<super::NetworkState>>,
     #[cfg(target_os = "mochios")]
     shell_presented: bool,
     #[cfg(target_os = "mochios")]
@@ -141,6 +145,8 @@ impl MochiOsPlatform {
             application_catalog: None,
             #[cfg(target_os = "mochios")]
             workspace_status: None,
+            #[cfg(target_os = "mochios")]
+            network_status: None,
             #[cfg(target_os = "mochios")]
             shell_presented: false,
             #[cfg(target_os = "mochios")]
@@ -889,9 +895,15 @@ impl DesktopPlatform for MochiOsPlatform {
             self.next_app_scan = Instant::now().checked_add(APPLICATION_SCAN_INTERVAL);
             self.start_application_catalog();
             self.start_background();
-            match workspace_status::Reader::start(workspace_status::read) {
+            match status_reader::Reader::start("binder-workspace-status", workspace_status::read) {
                 Ok(reader) => self.workspace_status = Some(reader),
                 Err(error) => eprintln!("Binder workspace reader unavailable: {error}"),
+            }
+            if self.network_status.is_none() {
+                match status_reader::Reader::start("binder-network-status", read_network_state) {
+                    Ok(reader) => self.network_status = Some(reader),
+                    Err(error) => eprintln!("Binder network reader unavailable: {error}"),
+                }
             }
         }
     }
@@ -918,6 +930,9 @@ impl DesktopPlatform for MochiOsPlatform {
         {
             mochi_user_platform::mboot_wifi::set_enabled(enabled)
                 .map_err(|_| PlatformError::TransportFailure)?;
+            if let Some(reader) = self.network_status.as_mut() {
+                reader.invalidate();
+            }
             let state = read_network_state();
             self.system_bar.network = state.clone();
             Ok(state)
@@ -1129,11 +1144,18 @@ impl DesktopPlatform for MochiOsPlatform {
             self.system_bar.japanese_input = japanese_input;
         }
 
-        let network = read_network_state();
-        let network_changed = self.system_bar.network != network;
-        if network_changed {
+        #[cfg(target_os = "mochios")]
+        let network_changed = if let Some(network) = self.network_status.as_mut()
+            .and_then(|reader| reader.poll(Instant::now()))
+            && self.system_bar.network != network
+        {
             self.system_bar.network = network;
-        }
+            true
+        } else {
+            false
+        };
+        #[cfg(not(target_os = "mochios"))]
+        let network_changed = false;
 
         #[cfg(target_os = "mochios")]
         let workspace_changed = self.workspace_status.as_mut()
@@ -1398,11 +1420,6 @@ fn read_network_state() -> super::NetworkState {
         interface: (!status.interface.is_empty()).then_some(status.interface),
         address: (!status.address.is_empty()).then_some(status.address),
     }
-}
-
-#[cfg(not(target_os = "mochios"))]
-fn read_network_state() -> super::NetworkState {
-    super::NetworkState::Unavailable
 }
 
 fn clock_from_unix_seconds(seconds: i64) -> Result<ClockState, PlatformError> {
