@@ -970,7 +970,9 @@ fn handle_decoration_button(
             if let Err(error) =
                 decoration.apply_geometry(compositor, width, style, generation, text)
             {
-                eprintln!("Binder window geometry redraw failed: {error}");
+                let _ = platform::logger::write_status_fmt(format_args!(
+                    "Binder.app: window geometry redraw failed: {error}\n"
+                ));
             }
         } else {
             let _ = redraw_title_bar(compositor, decoration, text);

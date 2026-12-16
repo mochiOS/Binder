@@ -21,6 +21,8 @@ mod context_menu;
 #[cfg(target_os = "mochios")]
 mod decoration;
 #[cfg(any(target_os = "mochios", test))]
+mod events;
+#[cfg(any(target_os = "mochios", test))]
 mod launch;
 #[cfg(any(target_os = "mochios", test))]
 mod status_reader;
@@ -1064,25 +1066,28 @@ impl DesktopPlatform for MochiOsPlatform {
 
     fn handle_platform_message(&mut self, message: &[u8]) -> bool {
         #[cfg(target_os = "mochios")]
-        if let Some(manager) = self.context_menu_manager.as_mut() {
-            match manager.handle_message(message, &self.context_menu_state) {
-                Ok(true) => return true,
-                Ok(false) => {}
-                Err(error) => {
-                    eprintln!("Binder context menu manager failed: {error}");
-                    return false;
-                }
+        {
+            use mochi_user_platform::logger::write_status_fmt;
+
+            if let Some(manager) = self.context_menu_manager.as_mut()
+                && events::event_handled(
+                    manager.handle_message(message, &self.context_menu_state),
+                    |error| {
+                        write_status_fmt(format_args!(
+                            "Binder.app: context menu event failed: {error}\n"
+                        ))
+                    },
+                )
+            {
+                return true;
             }
-        }
-        #[cfg(target_os = "mochios")]
-        if let Some(manager) = self.decoration_manager.as_mut() {
-            return match manager.handle_message(message) {
-                Ok(handled) => handled,
-                Err(error) => {
-                    eprintln!("Binder decoration manager failed: {error}");
-                    false
-                }
-            };
+            if let Some(manager) = self.decoration_manager.as_mut() {
+                return events::event_handled(manager.handle_message(message), |error| {
+                    write_status_fmt(format_args!(
+                        "Binder.app: decoration event failed: {error}\n"
+                    ))
+                });
+            }
         }
         #[cfg(not(target_os = "mochios"))]
         let _ = message;
