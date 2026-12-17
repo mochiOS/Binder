@@ -40,6 +40,9 @@ const DOCK_MENU_HEIGHT: f32 = 80.0;
 const DOCK_MENU_GAP: f32 = 10.0;
 const DOCK_MENU_REDRAW_MARGIN: f32 = 16.0;
 
+const DOCK_SIDE_MARGIN: f32 = metrics::DOCK_SIDE_MARGIN;
+const DOCK_RADIUS: f32 = metrics::DOCK_RADIUS;
+
 const DOCK_TOOLTIP_MARGIN: f32 = 10.0;
 
 struct DockItemVisual {
@@ -236,28 +239,18 @@ where
     }
 
     fn base_dock_rect(&self, bounds: Rect) -> Option<Rect> {
-        let count = self.dock_apps().len();
+        let width = bounds.size.width - DOCK_SIDE_MARGIN * 2.0;
 
-        if count == 0 {
+        if width <= 0.0 {
             return None;
         }
 
-        let item_count = count as f32;
+        let x = bounds.origin.x + DOCK_SIDE_MARGIN;
 
-        let gap_count = count.saturating_sub(1) as f32;
-
-        let width = DOCK_HORIZONTAL_PADDING * 2.0
-            + item_count * DOCK_ITEM_SIZE
-            + gap_count * DOCK_ITEM_GAP
-            + if self.pinned_visible_count() > 0 {
-                metrics::DOCK_SEPARATOR_SPACE
-            } else {
-                0.0
-            };
-
-        let x = bounds.origin.x + (bounds.size.width - width) / 2.0;
-
-        let y = bounds.origin.y + bounds.size.height - DOCK_BOTTOM_MARGIN - DOCK_HEIGHT;
+        let y = bounds.origin.y
+            + bounds.size.height
+            - DOCK_BOTTOM_MARGIN
+            - DOCK_HEIGHT;
 
         Some(Rect::new(x, y, width, DOCK_HEIGHT))
     }
@@ -400,16 +393,31 @@ where
     }
 
     fn item_rect(&self, dock: Rect, index: usize) -> Rect {
-        let x = dock.origin.x
-            + DOCK_HORIZONTAL_PADDING
-            + index as f32 * (DOCK_ITEM_SIZE + DOCK_ITEM_GAP)
-            + if self.pinned_visible_count() > 0 && index >= self.pinned_visible_count() {
-                metrics::DOCK_SEPARATOR_SPACE
-            } else {
-                0.0
-            };
+        let count = self.dock_apps().len();
+        let app_count = count.saturating_sub(1);
 
-        let y = dock.origin.y + (dock.size.height - DOCK_ITEM_SIZE) / 2.0;
+        let y = dock.origin.y
+            + (dock.size.height - DOCK_ITEM_SIZE) / 2.0;
+
+        // App Library
+        if index == app_count {
+            return Rect::new(
+                dock.origin.x + DOCK_HORIZONTAL_PADDING,
+                y,
+                DOCK_ITEM_SIZE,
+                DOCK_ITEM_SIZE,
+            );
+        }
+
+        // Application group
+        let group_width = app_count as f32 * DOCK_ITEM_SIZE
+            + app_count.saturating_sub(1) as f32 * DOCK_ITEM_GAP;
+
+        let start_x = dock.origin.x
+            + (dock.size.width - group_width) / 2.0;
+
+        let x = start_x
+            + index as f32 * (DOCK_ITEM_SIZE + DOCK_ITEM_GAP);
 
         Rect::new(x, y, DOCK_ITEM_SIZE, DOCK_ITEM_SIZE)
     }
@@ -858,9 +866,12 @@ where
             self.backdrop.set(Some((now, dock, color)));
             color
         };
-        let material = DockMaterial::for_backdrop(background, context.theme);
+        let material = DockMaterial::for_theme(context.theme);
         Rectangle::new()
-            .color(RectangleColor::Custom(material.background))
+            .color(RectangleColor::Custom(
+                material.background.with_alpha(255),
+            ))
+            .radius(CornerRadius::Custom(DOCK_RADIUS))
             .radius(CornerRadius::Custom(enclosing_radius(dock, self.item_rect(dock, 0))))
             .shadow(ShadowStyle::Custom(material.shadow))
             .border(BorderStyle::custom(
@@ -909,25 +920,6 @@ where
             if hovered == Some(index) {
                 tooltip = Some((app, icon));
             }
-        }
-
-        let pinned_count = self.pinned_visible_count();
-        if pinned_count > 0 && pinned_count < apps.len() {
-            let left = self.item_rect(dock, pinned_count - 1);
-            let right = self.item_rect(dock, pinned_count);
-            let x = (left.origin.x + left.size.width + right.origin.x) / 2.0;
-            Rectangle::new()
-                .color(RectangleColor::Custom(material.separator))
-                .radius(CornerRadius::Custom(1.0))
-                .paint(
-                    Rect::new(
-                        x - 0.5,
-                        dock.origin.y + (dock.size.height - metrics::DOCK_SEPARATOR_HEIGHT) * 0.5,
-                        1.0,
-                        metrics::DOCK_SEPARATOR_HEIGHT,
-                    ),
-                    context,
-                );
         }
 
         if self.menu_index.get().is_none()
