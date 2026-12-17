@@ -18,7 +18,6 @@ use viewkit::{
 };
 
 const PANEL_WIDTH: f32 = 760.0;
-const PANEL_WIDTH: f32 = 720.0;
 const PANEL_HEIGHT: f32 = 540.0;
 const PANEL_PADDING: f32 = 16.0;
 
@@ -31,6 +30,19 @@ const PINNED_ITEM_HEIGHT: f32 = 96.0;
 const PINNED_ICON_SIZE: f32 = 40.0;
 
 const HEADER_HEIGHT: f32 = 64.0;
+
+const GRID_COLUMNS: usize = 5;
+const GRID_ROWS: usize = 3;
+const PAGE_SIZE: usize = GRID_COLUMNS * GRID_ROWS;
+
+const ITEM_WIDTH: f32 = 132.0;
+const ITEM_HEIGHT: f32 = 108.0;
+const ICON_SIZE: f32 = 60.0;
+
+const SEARCH_WIDTH: f32 = 310.0;
+const PAGE_BUTTON_SIZE: f32 = 30.0;
+
+const MENU_WIDTH: f32 = 190.0;
 const MENU_HEIGHT: f32 = 80.0;
 
 #[derive(Default)]
