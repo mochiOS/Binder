@@ -18,16 +18,19 @@ use viewkit::{
 };
 
 const PANEL_WIDTH: f32 = 760.0;
-const GRID_COLUMNS: usize = 5;
-const GRID_ROWS: usize = 3;
-const PAGE_SIZE: usize = GRID_COLUMNS * GRID_ROWS;
-const ITEM_WIDTH: f32 = 132.0;
-const ITEM_HEIGHT: f32 = 108.0;
-const ICON_SIZE: f32 = 60.0;
-const SEARCH_WIDTH: f32 = 310.0;
-const HEADER_HEIGHT: f32 = 84.0;
-const PAGE_BUTTON_SIZE: f32 = 30.0;
-const MENU_WIDTH: f32 = 190.0;
+const PANEL_WIDTH: f32 = 720.0;
+const PANEL_HEIGHT: f32 = 540.0;
+const PANEL_PADDING: f32 = 16.0;
+
+const APP_LIST_WIDTH: f32 = 240.0;
+const APP_ROW_HEIGHT: f32 = 40.0;
+const APP_ROW_ICON_SIZE: f32 = 24.0;
+
+const PINNED_COLUMNS: usize = 3;
+const PINNED_ITEM_HEIGHT: f32 = 96.0;
+const PINNED_ICON_SIZE: f32 = 40.0;
+
+const HEADER_HEIGHT: f32 = 64.0;
 const MENU_HEIGHT: f32 = 80.0;
 
 #[derive(Default)]
@@ -279,8 +282,16 @@ where
             HEADER_HEIGHT + rows as f32 * ITEM_HEIGHT + if has_multiple_pages { 60.0 } else { 34.0 };
         let height = desired_height.min((bounds.size.height - 120.0).max(220.0));
         Rect::new(
-            bounds.origin.x + (bounds.size.width - width) / 2.0,
-            bounds.origin.y + (bounds.size.height - height) / 2.0 - 24.0,
+            bounds.origin.x
+                + super::desktop_metrics::DOCK_SIDE_MARGIN,
+
+            bounds.origin.y
+                + bounds.size.height
+                - super::desktop_metrics::DOCK_BOTTOM
+                - super::desktop_metrics::DOCK_HEIGHT
+                - 8.0
+                - height,
+
             width,
             height,
         )

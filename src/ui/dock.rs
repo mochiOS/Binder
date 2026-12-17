@@ -786,16 +786,30 @@ where
             .any(|bundle_id| bundle_id == &app.bundle_id)
     }
 
-    fn paint_running_indicator(icon: Rect, color: Color, context: &mut PaintContext<'_>) {
-        let size = 4.0;
+    fn paint_running_indicator(
+        dock: Rect,
+        icon: Rect,
+        color: Color,
+        context: &mut PaintContext<'_>,
+    ) {
+        const WIDTH: f32 = 12.0;
+        const HEIGHT: f32 = 2.0;
+        const BOTTOM_MARGIN: f32 = 4.0;
 
-        let x = icon.origin.x + icon.size.width / 2.0 - size / 2.0;
+        let x = icon.origin.x
+            + (icon.size.width - WIDTH) / 2.0;
 
-        let y = icon.origin.y + icon.size.height + 5.0;
+        let y = dock.origin.y + dock.size.height
+            - HEIGHT
+            - BOTTOM_MARGIN;
 
-        Ellipse::new()
-            .color(EllipseColor::Custom(color))
-            .paint(Rect::new(x, y, size, size), context);
+        Rectangle::new()
+            .color(RectangleColor::Custom(color))
+            .radius(CornerRadius::Custom(1.0))
+            .paint(
+                Rect::new(x, y, WIDTH, HEIGHT),
+                context,
+            );
     }
 }
 
@@ -869,7 +883,7 @@ where
         let material = DockMaterial::for_theme(context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(
-                material.background.with_alpha(255),
+                material.background.with_alpha(191),
             ))
             .radius(CornerRadius::Custom(DOCK_RADIUS))
             .radius(CornerRadius::Custom(enclosing_radius(dock, self.item_rect(dock, 0))))
@@ -914,7 +928,12 @@ where
             self.paint_app_icon(app, icon, context);
 
             if self.is_running(app) {
-                Self::paint_running_indicator(icon, material.running_indicator, context);
+                Self::paint_running_indicator(
+                    dock,
+                    icon,
+                    Color::rgb(32, 32, 32),
+                    context,
+                );
             }
 
             if hovered == Some(index) {
