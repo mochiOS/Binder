@@ -636,6 +636,8 @@ where
         };
 
         if app.bundle_id == APP_LIBRARY_BUNDLE_ID {
+            self.hovered.set(None);
+            self.pointer.set(None);
             self.app_library_open.update(|open| *open = !*open);
             return Some(ProcessActivation::NoWindow);
         }
@@ -906,10 +908,12 @@ where
         let mut tooltip: Option<(&AppInfo, Rect)> = None;
 
         for (index, app) in apps.iter().enumerate() {
-            let visual = self.item_visual(dock, index, pointer, pressed, motion_enabled);
+            let library = app.bundle_id == APP_LIBRARY_BUNDLE_ID;
+            let visual = self.item_visual(dock, index, pointer, pressed, motion_enabled && !library);
             let icon = snap_rect(visual.icon);
 
-            if hovered == Some(index) || pressed == Some(index) {
+            let active = hovered == Some(index) || pressed == Some(index);
+            if !library && active {
                 let hover = material.item_hover;
                 let strength = if !motion_enabled && pressed == Some(index) {
                     1.0
@@ -926,6 +930,13 @@ where
             }
 
             self.paint_app_icon(app, icon, context);
+            if library && (active || self.app_library_open.get()) {
+                let alpha = if pressed == Some(index) { 40 } else { 22 };
+                Rectangle::new()
+                    .color(RectangleColor::Custom(Color::rgb(0, 0, 0).with_alpha(alpha)))
+                    .radius(super::app_icon::radius(icon))
+                    .paint(icon, context);
+            }
 
             if self.is_running(app) {
                 Self::paint_running_indicator(
@@ -936,7 +947,7 @@ where
                 );
             }
 
-            if hovered == Some(index) {
+            if hovered == Some(index) && !(library && self.app_library_open.get()) {
                 tooltip = Some((app, icon));
             }
         }

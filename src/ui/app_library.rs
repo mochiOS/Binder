@@ -17,6 +17,15 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
+const OPEN_SLIDE: f32 = 32.0;
+const OPEN_DURATION: Duration = Duration::from_millis(180);
+
+fn opening_offset(elapsed: Duration, duration: Duration) -> f32 {
+    if elapsed >= duration { return 0.0; }
+    let remaining = 1.0 - elapsed.as_secs_f32() / duration.as_secs_f32();
+    OPEN_SLIDE * remaining.powi(3)
+}
+
 const PANEL_WIDTH: f32 = 760.0;
 const PANEL_HEIGHT: f32 = 540.0;
 const PANEL_PADDING: f32 = 16.0;
@@ -177,6 +186,8 @@ pub(crate) struct AppLibraryInteraction {
     scroll: [Cell<usize>; 2],
     swipe: Cell<Option<(Point, bool, usize)>>,
     was_open: Cell<bool>,
+    opening_since: Cell<Option<Instant>>,
+    painted_offset: Cell<f32>,
     menu_index: Cell<Option<usize>>,
     menu_position: Cell<Option<Point>>,
     menu_action: Rc<Cell<Option<MenuAction>>>,
@@ -315,6 +326,9 @@ where
     }
 
     fn hit_index(&self, panel: Rect, position: Point) -> Option<Entry> {
+        if position.y > panel.origin.y + panel.size.height - self.interaction.painted_offset.get() + 8.0 {
+            return None;
+        }
         for pinned in [false, true] {
             let ids = self.indices(pinned);
             let pane = self.pane(panel, pinned, ids.len());
@@ -363,6 +377,8 @@ where
         if self.interaction.was_open.replace(true) {
             return;
         }
+        self.interaction.opening_since.set(Some(Instant::now()));
+        self.interaction.painted_offset.set(0.0);
         self.interaction.search.set_value("");
         self.interaction.search.set_focused(true);
         self.interaction.keyboard.borrow_mut().focused = None;
@@ -455,7 +471,8 @@ where
     }
 
     fn primary_target(&self, panel: Rect, position: Point) -> PrimaryTarget {
-        if !panel.contains_rounded(22.0, position) {
+        if position.y > panel.origin.y + panel.size.height - self.interaction.painted_offset.get() + 8.0
+            || !panel.contains_rounded(22.0, position) {
             return PrimaryTarget::Backdrop;
         }
         self.hit_index(panel, position)
@@ -595,7 +612,23 @@ where
         context.display_list.add_input_region(bounds);
         self.ensure_open_session();
         let apps = self.apps.get();
-        let panel = Self::panel_rect(bounds);
+        let mut panel = Self::panel_rect(bounds);
+        let now = Instant::now();
+        let duration = context.theme.motion.standard.duration.min(OPEN_DURATION);
+        let offset = self.interaction.opening_since.get().map_or(0.0, |start| {
+            opening_offset(now.saturating_duration_since(start), duration)
+        });
+        self.interaction.painted_offset.set(offset);
+        if offset > 0.0 {
+            let bottom = panel.origin.y + panel.size.height;
+            let clip = Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width,
+                (bottom + 8.0 - bounds.origin.y).max(0.0));
+            context.display_list.push(viewkit::draw_command::DrawCommand::PushClip { rect: clip });
+            context.request_redraw_in_at(panel.expanded(40.0), now + Duration::from_millis(8));
+            panel.origin.y += offset;
+        } else {
+            self.interaction.opening_since.set(None);
+        }
         Surface::floating().paint(panel, context);
         let search = Self::search_rect(panel, &MeasureContext {
             theme: context.theme,
@@ -686,6 +719,9 @@ where
             }
             context.display_list.push(viewkit::draw_command::DrawCommand::PopClip);
         }
+        if offset > 0.0 {
+            context.display_list.push(viewkit::draw_command::DrawCommand::PopClip);
+        }
         if let Some(menu_bounds) = self.menu_bounds(bounds) {
             self.active_menu().paint(menu_bounds, context);
         }
@@ -748,7 +784,9 @@ where
                 _ => return EventResult::Consumed,
             }
         }
-        let panel = Self::panel_rect(bounds);
+        let mut panel = Self::panel_rect(bounds);
+        let offset = self.interaction.painted_offset.get();
+        panel.origin.y += offset;
         let search_bounds = Self::search_rect(panel, &context.measure_context());
         match event {
             ViewEvent::KeyboardFocusRequested { bounds: target } => {
@@ -1307,6 +1345,14 @@ mod tests {
         ];
         assert_eq!(matching_app_indices(&apps, ""), vec![0, 1]);
         assert_eq!(matching_app_indices(&apps, "viewkit"), vec![0]);
+    }
+
+    #[test]
+    fn launcher_slides_up_and_respects_reduced_motion() {
+        assert_eq!(opening_offset(Duration::ZERO, OPEN_DURATION), OPEN_SLIDE);
+        assert_eq!(opening_offset(OPEN_DURATION / 2, OPEN_DURATION), OPEN_SLIDE / 8.0);
+        assert_eq!(opening_offset(OPEN_DURATION, OPEN_DURATION), 0.0);
+        assert_eq!(opening_offset(Duration::ZERO, Duration::ZERO), 0.0);
     }
 
     #[test]
