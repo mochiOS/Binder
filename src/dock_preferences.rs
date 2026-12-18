@@ -24,12 +24,14 @@ fn config_path() -> std::path::PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DockPreferences {
     pinned: Vec<String>,
+    launcher: Vec<String>,
     loading: bool,
 }
 
 impl Default for DockPreferences {
     fn default() -> Self {
         Self {
+            launcher: DEFAULT_PINNED.iter().map(|id| String::from(*id)).collect(),
             pinned: DEFAULT_PINNED.iter().map(|id| String::from(*id)).collect(),
             loading: false,
         }
@@ -119,12 +121,43 @@ impl DockPreferences {
         self.move_pin(from_index, to_index)
     }
 
+    pub(crate) fn launcher(&self) -> &[String] {
+        &self.launcher
+    }
+
+    pub(crate) fn change_launcher(&mut self, id: &str, move_first: bool) -> bool {
+        if self.loading || !valid_bundle_id(id) {
+            return false;
+        }
+        if let Some(pos) = self.launcher.iter().position(|item| item == id) {
+            if move_first && pos == 0 { return false; }
+            let item = self.launcher.remove(pos);
+            if move_first { self.launcher.insert(0, item); }
+        } else if move_first {
+            return false;
+        } else {
+            self.launcher.push(id.to_owned());
+        }
+        true
+    }
+
+    // Prefixes are invalid Dock IDs, so old readers ignore the extra lines.
+    fn serialize(&self) -> String {
+        let mut contents = self.pinned.join("\n");
+        contents.push_str("\n[launcher]\n");
+        for id in &self.launcher {
+            contents.push_str("launcher=");
+            contents.push_str(id);
+            contents.push('\n');
+        }
+        contents
+    }
+
     pub(crate) fn save(&self) -> io::Result<()> {
         if self.loading {
             return Ok(());
         }
-        let mut contents = self.pinned.join("\n");
-        contents.push('\n');
+        let contents = self.serialize();
         #[cfg(target_os = "mochios")]
         {
             crate::binder_preferences_file::write(FILE, MAX_BYTES, &contents)
@@ -145,7 +178,18 @@ impl DockPreferences {
             .filter(|id| valid_bundle_id(id) && seen.insert((*id).to_string()))
             .map(String::from)
             .collect();
+        let launcher = if text.lines().any(|line| line.trim() == "[launcher]") {
+            seen.clear();
+            text.lines()
+                .filter_map(|line| line.trim().strip_prefix("launcher="))
+                .filter(|id| valid_bundle_id(id) && seen.insert((*id).to_owned()))
+                .map(String::from)
+                .collect()
+        } else {
+            Self::default().launcher
+        };
         Self {
+            launcher,
             pinned,
             loading: false,
         }
@@ -185,6 +229,20 @@ mod tests {
             preferences.pinned(),
             ["org.mochios.files", "org.mochios.terminal"]
         );
+    }
+
+    #[test]
+    fn launcher_round_trip_keeps_dock_and_empty_launcher_independent() {
+        let mut prefs = DockPreferences::parse("org.mochios.files\n");
+        assert!(prefs.change_launcher("org.mochios.settings", true));
+        assert_eq!(prefs.launcher()[0], "org.mochios.settings");
+        assert_eq!(DockPreferences::parse(&prefs.serialize()), prefs);
+        for id in DEFAULT_PINNED {
+            assert!(prefs.change_launcher(id, false));
+        }
+        let restored = DockPreferences::parse(&prefs.serialize());
+        assert!(restored.launcher().is_empty());
+        assert_eq!(restored.pinned(), ["org.mochios.files"]);
     }
 
     #[test]
