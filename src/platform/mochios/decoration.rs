@@ -131,7 +131,11 @@ pub(super) struct DecorationManager {
 
 impl DecorationManager {
     pub(super) fn redraw_for_appearance(&mut self) -> Result<(), DecorationError> {
+        let pinned = viewkit::appearance::dock_always_visible();
         for decoration in &mut self.decorations {
+            if decoration.style.maximized {
+                let _ = maximize_request(self.compositor, decoration, pinned, true);
+            }
             redraw_title_bar(self.compositor, decoration, &mut self.title_text)?;
         }
         Ok(())
@@ -953,7 +957,11 @@ fn handle_decoration_button(
             WindowControl::Minimize => OP_DECOR_MINIMIZE,
         };
         // A window command must not depend on repainting the previous state.
-        let result = token_reply(compositor, opcode, decoration.window);
+        let result = if opcode == OP_DECOR_TOGGLE_MAXIMIZE {
+            maximize_request(compositor, decoration, viewkit::appearance::dock_always_visible(), false)
+        } else {
+            token_reply(compositor, opcode, decoration.window)
+        };
         if let Ok(reply) = &result
             && opcode == OP_DECOR_TOGGLE_MAXIMIZE
             && let Some(width) =
@@ -987,6 +995,23 @@ fn handle_decoration_button(
 
 fn token_request(compositor: u64, opcode: u32, token: u64) -> Result<(), DecorationError> {
     token_reply(compositor, opcode, token).map(|_| ())
+}
+
+fn maximize_request(
+    compositor: u64,
+    decoration: &Decoration,
+    pinned: bool,
+    refit_only: bool,
+) -> Result<[u8; 16], DecorationError> {
+    let mut request = [0u8; 20];
+    put_u32(&mut request, 0, OP_DECOR_TOGGLE_MAXIMIZE)?;
+    put_u64(&mut request, 4, decoration.window)?;
+    if pinned {
+        let height = crate::ui::desktop_metrics::DOCK_HEIGHT * decoration.style.scale;
+        put_u32(&mut request, 12, height.round() as u32)?;
+    }
+    put_u32(&mut request, 16, u32::from(refit_only))?;
+    ipc_call(compositor, &request)
 }
 
 fn token_reply(compositor: u64, opcode: u32, token: u64) -> Result<[u8; 16], DecorationError> {

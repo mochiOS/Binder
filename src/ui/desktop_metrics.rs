@@ -14,7 +14,6 @@ pub(crate) const DOCK_GAP: f32 = 8.0;
 pub(crate) const DOCK_SEPARATOR_SPACE: f32 = 12.0;
 pub(crate) const DOCK_SEPARATOR_HEIGHT: f32 = 24.0;
 pub(crate) const DOCK_SIDE_MARGIN: f32 = 12.0;
-pub(crate) const DOCK_RADIUS: f32 = 12.0;
 
 // Menu - Mock.png (1440 × 1024), independent of app control defaults.
 pub(crate) const OS_MENU_TOP: f32 = 47.0;

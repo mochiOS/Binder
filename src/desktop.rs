@@ -122,7 +122,11 @@ impl App for BinderApp {
             control_center_editor_interaction: Rc::new(RefCell::new(
                 crate::ui::control_center_editor::ControlCenterEditorInteraction::default(),
             )),
-            windows: State::new(DesktopWindows::default()),
+            windows: State::new({
+                let mut windows = DesktopWindows::default();
+                windows.dock_always_visible = viewkit::appearance::dock_always_visible();
+                windows
+            }),
             window_drag: State::new(None),
             window_resize: State::new(None),
             apps,
@@ -286,6 +290,8 @@ impl App for BinderApp {
     }
 
     fn appearance_changed(&mut self) {
+        let pinned = viewkit::appearance::dock_always_visible();
+        self.windows.update(|windows| windows.dock_always_visible = pinned);
         #[cfg(target_os = "linux")]
         {
             self.wallpaper = crate::ui::wallpaper::Wallpaper::load_default();

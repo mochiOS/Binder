@@ -41,7 +41,6 @@ const DOCK_MENU_GAP: f32 = 10.0;
 const DOCK_MENU_REDRAW_MARGIN: f32 = 16.0;
 
 const DOCK_SIDE_MARGIN: f32 = metrics::DOCK_SIDE_MARGIN;
-const DOCK_RADIUS: f32 = metrics::DOCK_RADIUS;
 
 const DOCK_TOOLTIP_MARGIN: f32 = 10.0;
 
@@ -239,6 +238,14 @@ where
     }
 
     fn base_dock_rect(&self, bounds: Rect) -> Option<Rect> {
+        if self.windows.with(|windows| windows.dock_always_visible) {
+            return (bounds.size.width > 0.).then(|| Rect::new(
+                bounds.origin.x,
+                bounds.origin.y + bounds.size.height - DOCK_HEIGHT,
+                bounds.size.width,
+                DOCK_HEIGHT,
+            ));
+        }
         let width = bounds.size.width - DOCK_SIDE_MARGIN * 2.0;
 
         if width <= 0.0 {
@@ -292,7 +299,8 @@ where
         let Some(dock) = self.base_dock_rect(bounds) else {
             return false;
         };
-        !self.overlaps_window(dock)
+        self.windows.with(|windows| windows.dock_always_visible)
+            || !self.overlaps_window(dock)
             || self.visibility.borrow().edge_hover
             || self.menu_index.get().is_some()
     }
@@ -887,8 +895,11 @@ where
             .color(RectangleColor::Custom(
                 material.background.with_alpha(191),
             ))
-            .radius(CornerRadius::Custom(DOCK_RADIUS))
-            .radius(CornerRadius::Custom(enclosing_radius(dock, self.item_rect(dock, 0))))
+            .radius(if self.windows.with(|windows| windows.dock_always_visible) {
+                CornerRadius::None
+            } else {
+                CornerRadius::Custom(enclosing_radius(dock, self.item_rect(dock, 0)))
+            })
             .shadow(ShadowStyle::Custom(material.shadow))
             .border(BorderStyle::custom(
                 material.border,
@@ -1497,6 +1508,19 @@ mod visibility_tests {
     }
 
     #[test]
+    fn persistent_dock_spans_display_and_ignores_overlapping_windows() {
+        let layer = dock_layer(Language::English);
+        let bounds = Rect::new(10., 20., 1280., 800.);
+        assert_eq!(layer.base_dock_rect(bounds), Some(Rect::new(10., 820. - DOCK_HEIGHT, 1280., DOCK_HEIGHT)));
+        assert!(layer.should_show(bounds));
+        layer.windows.update(|windows| windows.dock_always_visible = false);
+        let dock = layer.base_dock_rect(bounds).unwrap();
+        assert_eq!(dock.origin.x, 10. + DOCK_SIDE_MARGIN);
+        assert_eq!(dock.origin.y, 820. - DOCK_BOTTOM_MARGIN - DOCK_HEIGHT);
+        assert!(!layer.should_show(bounds));
+    }
+
+    #[test]
     fn native_window_occludes_dock_without_a_binder_window() {
         let layer = dock_layer(Language::English);
         assert!(layer.overlaps_window(Rect::new(490.0, 705.0, 300.0, DOCK_HEIGHT)));
@@ -1553,6 +1577,7 @@ mod visibility_tests {
             let screen = Rect::new(0.0, 0.0, 1280.0, 800.0);
             let mut display = DisplayList::new();
             let mut text = TextMeasurer::new();
+            layer.windows.update(|windows| windows.dock_always_visible = false);
             layer.cursor_position.set(Some(Point::new(640.0, 798.0)));
             let mut paint = PaintContext::new(&mut display, &theme, &theme.typography, &mut text);
             layer.paint(screen, &mut paint);

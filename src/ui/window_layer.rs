@@ -30,13 +30,19 @@ pub(super) fn window_reveal_damage(frame: Rect) -> Rect {
     damage
 }
 
-pub(crate) fn window_work_area(bounds: Rect) -> Rect {
+fn desktop_area(mut bounds: Rect, pinned: bool) -> Rect {
+    if pinned {
+        bounds.size.height = (bounds.size.height - super::desktop_metrics::DOCK_HEIGHT).max(1.);
+    }
+    bounds
+}
+
+pub(crate) fn window_work_area(bounds: Rect, pinned: bool) -> Rect {
     let width = bounds.size.width.max(1.0);
     let height = bounds.size.height.max(1.0);
     let side_inset = 20.0_f32.min((width - 1.0) / 2.0);
     let top_inset = 0.0;
-    // StatusArea is painted beneath windows; neither it nor the Dock reserves space.
-    let desired_bottom_inset: f32 = 16.0;
+    let desired_bottom_inset = if pinned { super::desktop_metrics::DOCK_HEIGHT } else { 16.0 };
     let bottom_inset = desired_bottom_inset.min(height - top_inset - 1.0);
     Rect::new(
         bounds.origin.x + side_inset,
@@ -272,8 +278,8 @@ where
         damage
     }
 
-    fn desktop_work_area(bounds: Rect) -> Rect {
-        bounds
+    fn desktop_work_area(&self, bounds: Rect) -> Rect {
+        self.windows.with(|windows| desktop_area(bounds, windows.dock_always_visible))
     }
 
     fn resize_edge_at(frame: Rect, position: Point) -> Option<ResizeEdge> {
@@ -406,7 +412,7 @@ where
 
         let delta_y = pointer.y - resize.pointer_origin.y;
 
-        let work_area = Self::desktop_work_area(bounds);
+        let work_area = self.desktop_work_area(bounds);
 
         let work_left = work_area.origin.x;
 
@@ -520,7 +526,8 @@ where
         // New remote windows are registered during the desktop paint above.
         // Fit them before their first visible frame, then promptly notify the
         // application of any resized surface on the next paint.
-        let work_area = window_work_area(bounds);
+        let pinned = self.windows.with(|windows| windows.dock_always_visible);
+        let work_area = window_work_area(bounds, pinned);
         if self
             .windows
             .with(|desktop| desktop.needs_work_area_fit(work_area))
@@ -528,6 +535,13 @@ where
             let mut changed = false;
             self.windows.update(|desktop| {
                 changed = desktop.fit_new_windows(work_area);
+                let maximized = desktop_area(bounds, pinned);
+                for window in &mut desktop.windows {
+                    if window.restore_frame.is_some() && window.frame != maximized {
+                        window.frame = maximized;
+                        changed = true;
+                    }
+                }
             });
             if changed {
                 context.request_redraw_in_at(bounds, Instant::now());
@@ -914,7 +928,7 @@ where
 
                     let activate = released_control == Some(pressed_control);
 
-                    let work_area = Self::desktop_work_area(bounds);
+                    let work_area = self.desktop_work_area(bounds);
 
                     self.windows.update(|desktop| {
                         desktop.clear_pressed_controls();
@@ -1058,7 +1072,7 @@ mod tests {
         let mut desktop = DesktopWindows::default();
         let (id, _) =
             desktop.open_test(crate::platform::ProcessId(1), "Test".into(), 640, 480, true);
-        desktop.fit_new_windows(window_work_area(bounds));
+        desktop.fit_new_windows(window_work_area(bounds, true));
         let origin = desktop.windows[0].frame.origin;
         let calls = Rc::new(Cell::new(0));
         let layer = WindowLayer::new(
@@ -1134,7 +1148,7 @@ mod tests {
                     !layer
                         .windows
                         .get()
-                        .needs_work_area_fit(window_work_area(bounds))
+                        .needs_work_area_fit(window_work_area(bounds, true))
                 );
             }
         }
@@ -1151,9 +1165,9 @@ mod tests {
         );
         assert_eq!(layer.windows.get().windows[0].frame.origin.y, 0.0);
         layer.windows.update(|desktop| {
-            desktop.toggle_maximize(id, WindowLayer::<StatusProbe>::desktop_work_area(bounds))
+            desktop.toggle_maximize(id, desktop_area(bounds, desktop.dock_always_visible))
         });
-        assert_eq!(layer.windows.get().windows[0].frame, bounds);
+        assert_eq!(layer.windows.get().windows[0].frame, desktop_area(bounds, true));
         // The complete button cells meet the display edges; aiming at the
         // symbol itself is unnecessary, including the very top-right pixel.
         let start = bounds.origin.x + bounds.size.width - window_decoration::CONTROLS_WIDTH;
@@ -1189,7 +1203,7 @@ mod tests {
             Rect::new(0.0, 0.0, 1280.0, 800.0),
             Rect::new(10.0, 20.0, 40.0, 40.0),
         ] {
-            let area = window_work_area(display);
+            let area = window_work_area(display, true);
             assert!(area.size.width > 0.0 && area.size.height > 0.0);
             assert!(area.origin.x >= display.origin.x && area.origin.y >= display.origin.y);
             assert!(area.origin.x + area.size.width <= display.origin.x + display.size.width);

@@ -104,6 +104,7 @@ pub struct DesktopWindows {
     reported_sizes: HashMap<(ProcessId, RemoteWindowId), (u32, u32)>,
     reported_focus: HashMap<(ProcessId, RemoteWindowId), bool>,
     fitted_windows: HashSet<WindowId>,
+    pub(crate) dock_always_visible: bool,
     fitted_work_area: Option<Rect>,
     openings: RefCell<
         HashMap<
@@ -126,6 +127,7 @@ impl Default for DesktopWindows {
             reported_sizes: HashMap::new(),
             reported_focus: HashMap::new(),
             fitted_windows: HashSet::new(),
+            dock_always_visible: true,
             fitted_work_area: None,
             openings: RefCell::new(HashMap::new()),
         }

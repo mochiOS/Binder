@@ -873,7 +873,7 @@ impl View for PlatformRefreshView {
 
         if has_window_changes {
             let before = self.visible_windows_damage();
-            let work_area = super::window_layer::window_work_area(bounds);
+            let work_area = self.windows.with(|desktop| super::window_layer::window_work_area(bounds, desktop.dock_always_visible));
             self.windows.update(|desktop| {
                 for request in create_requests {
                     match request.renderer.as_str() {
