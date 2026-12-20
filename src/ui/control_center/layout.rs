@@ -190,7 +190,7 @@ impl<C: View> ControlCenterLayer<C> {
                             (t.size.width - 8.).max(0.),
                             38.,
                         ),
-                        CornerRadius::Medium,
+                        CornerRadius::Full,
                         c,
                     );
                 }
@@ -228,7 +228,7 @@ impl<C: View> ControlCenterLayer<C> {
                     }
                     Rectangle::new()
                         .color(RectangleColor::Custom(c.theme.shell.control_hover))
-                        .radius(CornerRadius::Medium)
+                        .radius(CornerRadius::Full)
                         .paint(r, c);
                 }
             }
@@ -250,7 +250,7 @@ impl<C: View> ControlCenterLayer<C> {
                 if b.contains(q) && self.drop_at(&mut preview, b, id, *resize, *start, q) {
                     Self::paint_focus_ring(
                         self.slot_rect(p, preview.0[id]),
-                        CornerRadius::Medium,
+                        CornerRadius::Full,
                         c,
                     );
                 }
@@ -263,7 +263,7 @@ impl<C: View> ControlCenterLayer<C> {
                     continue;
                 }
                 if state.layout.selected.as_ref() == Some(id) {
-                    Self::paint_focus_ring(r, CornerRadius::Medium, c);
+                    Self::paint_focus_ring(r, CornerRadius::Full, c);
                 }
                 Text::caption("−")
                     .center_visible_ink(true)

@@ -278,7 +278,7 @@ impl<C: View> ControlCenterLayer<C> {
         let editing=state.borrow().layout.editing;
         let interaction=state.borrow().edit_button.clone();
         Button::with_interaction_and_label(interaction,if editing {self.language().text("Done","完了")}else{self.language().text("Edit","編集")})
-            .style(ButtonStyle::Ghost).shadow(ShadowStyle::None)
+            .style(ButtonStyle::Ghost).radius(CornerRadius::Full).shadow(ShadowStyle::None)
             .enabled(self.preferences.borrow().writable())
         .on_click(move || {let mut state=state.borrow_mut();state.layout=LayoutState::default();state.layout.editing=!editing;})
     }
@@ -571,11 +571,11 @@ impl<C: View> ControlCenterLayer<C> {
         if focused || interaction.hovered == Some(Hit::Back) {
             Rectangle::new()
                 .color(RectangleColor::Custom(context.theme.shell.item_hover))
-                .radius(CornerRadius::Medium)
+                .radius(CornerRadius::Full)
                 .paint(back, context);
         }
         if focused {
-            Self::paint_focus_ring(back, CornerRadius::Medium, context);
+            Self::paint_focus_ring(back, CornerRadius::Full, context);
         }
         Icon::new(SymbolName::ArrowLeft)
             .size(12.0)
@@ -650,7 +650,7 @@ impl<C: View> ControlCenterLayer<C> {
             } else {
                 context.theme.shell.control_hover
             }))
-            .radius(CornerRadius::Medium)
+            .radius(CornerRadius::Full)
             .paint(icon, context);
         Icon::new(SymbolName::Network)
             .size(18.0)
@@ -904,11 +904,11 @@ impl<C: View> ControlCenterLayer<C> {
         }
         let wide=bounds.size.width>100.;
         let icon=if wide{Rect::new(bounds.origin.x,bounds.origin.y,40.,bounds.size.height)}else{bounds};
-        Rectangle::new().color(RectangleColor::Custom(color)).radius(CornerRadius::Medium).paint(bounds,context);
+        Rectangle::new().color(RectangleColor::Custom(color)).radius(CornerRadius::Full).paint(bounds,context);
         Icon::new(item.symbol).size(24.)
             .color(tint)
             .accessibility_label(title).paint(icon,context);
-        if focused{Self::paint_focus_ring(bounds,CornerRadius::Medium,context);}
+        if focused{Self::paint_focus_ring(bounds,CornerRadius::Full,context);}
         if wide{
             let x=bounds.origin.x+40.;
             let y=bounds.origin.y+bounds.size.height*0.5;
