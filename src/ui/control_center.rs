@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::control_center_preferences::ControlCenterPreferences;
+use crate::control_center_preferences::{ControlCenterPreferences,Grid,Cell as Slot};
+mod layout;
+use layout::*;
 use crate::platform::{AppInfo, DesktopPlatform, NetworkState, SystemAction, SystemBarState};
 use crate::window::DesktopWindows;
 use viewkit::{
@@ -42,6 +44,7 @@ pub(crate) struct CustomizationItem {
 enum Hit {
     Edit,
     Back,
+    NetworkToggle,
     Mute,
     Item { id: String },
 }
@@ -100,6 +103,9 @@ pub(crate) struct ControlCenterInteraction {
     presented: Option<PaintTransform>,
     closing_detail: Option<ControlCenterDetail>,
     damage: Option<Rect>,
+    touch: Option<(u64,Point,bool)>,
+    hold: Option<(Point,Instant)>,
+    layout: LayoutState,
     hovered: Option<Hit>,
     pressed: Option<Hit>,
     focused: Option<Hit>,
@@ -124,6 +130,9 @@ impl Default for ControlCenterInteraction {
             presented: None,
             closing_detail: None,
             damage: None,
+            touch: None,
+            hold: None,
+            layout: LayoutState::default(),
             hovered: None,
             pressed: None,
             focused: None,
@@ -225,26 +234,15 @@ impl<C: View> ControlCenterLayer<C> {
     }
 
     fn ordered_items(&self) -> Vec<Item> {
-        let mut items = self.items();
-        let ordered = self
-            .preferences
-            .borrow()
-            .ordered_ids(items.iter().map(|item| item.id.as_str()));
-        items.sort_by_key(|item| {
-            ordered
-                .iter()
-                .position(|id| id == &item.id)
-                .unwrap_or(usize::MAX)
-        });
-        let preferences = self.preferences.borrow();
+        let grid=self.grid();
+        let mut items=self.items();
+        items.retain(|i|grid.0.contains_key(&i.id)&&!self.preferences.borrow().is_hidden(&i.id));
+        items.sort_by_key(|i|{let slot=grid.0[&i.id];(slot.y,slot.x)});
         items
-            .into_iter()
-            .filter(|item| !preferences.is_hidden(&item.id))
-            .collect()
     }
 
-    fn panel(&self, bounds: Rect, visible: usize) -> Rect {
-        Self::panel_for_detail(bounds, visible, self.detail.get().is_some())
+    fn panel(&self,bounds:Rect,_visible:usize)->Rect{
+        if self.detail.get().is_some(){Self::panel_for_detail(bounds,0,true)}else{self.grid_panel(bounds)}
     }
 
     fn panel_for_detail(bounds: Rect, visible: usize, detail: bool) -> Rect {
@@ -257,16 +255,7 @@ impl<C: View> ControlCenterLayer<C> {
                 330.0_f32.min(bounds.size.height - PANEL_TOP - PANEL_MARGIN),
             );
         }
-        let height = metrics::CONTROL_WIDTH
-            + visible.saturating_sub(5).div_ceil(3) as f32 * metrics::CONTROL_PITCH
-            + 40.0;
-        Rect::new(
-            bounds.origin.x
-                + (bounds.size.width - metrics::CONTROL_WIDTH - metrics::CHROME_RIGHT - metrics::PANEL_PADDING).max(metrics::PANEL_PADDING),
-            bounds.origin.y + metrics::CONTROL_TOP + metrics::PANEL_PADDING,
-            metrics::CONTROL_WIDTH.min((bounds.size.width - 2.0 * metrics::PANEL_PADDING).max(0.0)),
-            height,
-        )
+        panel_bounds(bounds,visible.max(2),false)
     }
 
     fn surface_rect(panel: Rect, detail: bool) -> Rect {
@@ -275,41 +264,17 @@ impl<C: View> ControlCenterLayer<C> {
     fn contains_panel(&self, panel: Rect, position: Point) -> bool {
         Self::surface_rect(panel, self.detail.get().is_some()).contains_rounded(Theme::current().radius.card, position)
     }
-    fn edit_rect(panel: Rect) -> Rect {
-        Rect::new(
-            panel.origin.x,
-            panel.origin.y + panel.size.height - 32.0,
-            panel.size.width,
-            28.0,
-        )
+    fn edit_rect(panel:Rect)->Rect{
+        Rect::new(panel.origin.x+panel.size.width-76.,panel.origin.y,76.,34.)
     }
-    fn editor_button(&self) -> Button {
-        let windows = self.windows.clone();
-        let open = self.open.clone();
-        let preferences = self.preferences.clone();
-        let apps = self.apps.clone();
-        Button::with_interaction_and_label(
-            self.interaction.borrow().edit_button.clone(),
-            self.language().text("Edit status items", "ステータス項目を編集"),
-        )
-        .style(ButtonStyle::Ghost)
-        .shadow(ShadowStyle::None)
-        .on_click(move || {
-            let available = customization_items(&apps.get())
-                .into_iter()
-                .map(|item| item.id)
-                .collect::<Vec<_>>();
-            let mut preferences = preferences.borrow_mut();
-            if preferences.reconcile(&available) {
-                if let Err(error) = preferences.save() {
-                    eprintln!("failed to save status preferences: {error}");
-                }
-            }
-            windows.update(|windows| windows.open_control_center_editor());
-            open.set(false);
-        })
+    fn editor_button(&self)->Button{
+        let state=self.interaction.clone();
+        let editing=state.borrow().layout.editing;
+        let interaction=state.borrow().edit_button.clone();
+        Button::with_interaction_and_label(interaction,if editing {self.language().text("Done","完了")}else{self.language().text("Edit","編集")})
+            .style(ButtonStyle::Ghost).shadow(ShadowStyle::None)
+            .on_click(move || {let mut state=state.borrow_mut();state.layout=LayoutState::default();state.layout.editing=!editing;})
     }
-
     fn back_rect(panel: Rect) -> Rect {
         Rect::new(panel.origin.x + 10.0, panel.origin.y + 10.0, 32.0, 30.0)
     }
@@ -338,40 +303,19 @@ impl<C: View> ControlCenterLayer<C> {
         )
     }
 
-    fn tile_rect(panel: Rect, index: usize, _start_y: f32) -> Rect {
-        let (column, row) = if index < 2 {
-            (2, index)
-        } else {
-            ((index - 2) % 3, 2 + (index - 2) / 3)
-        };
-        Rect::new(
-            panel.origin.x + column as f32 * metrics::CONTROL_PITCH,
-            panel.origin.y + row as f32 * metrics::CONTROL_PITCH,
-            metrics::CONTROL_SIZE,
-            metrics::CONTROL_SIZE,
-        )
+    #[cfg(test)]
+    fn volume_slider_rect(panel:Rect)->Rect{
+        Rect::new(panel.origin.x+metrics::CONTROL_PITCH,panel.origin.y+HEADER,metrics::CONTROL_SIZE,metrics::CONTROL_SLIDER_HEIGHT)
     }
-    fn volume_slider_rect(panel: Rect) -> Rect {
-        Rect::new(panel.origin.x + 70.0, panel.origin.y, 60.0, 130.0)
-    }
-    fn brightness_rect(panel: Rect) -> Rect {
-        Rect::new(
-            panel.origin.x,
-            panel.origin.y,
-            metrics::CONTROL_SIZE,
-            metrics::CONTROL_SLIDER_HEIGHT,
-        )
-    }
-    fn tile_start_y(panel: Rect) -> f32 {
-        panel.origin.y
-    }
-    fn volume_slider(&self) -> Slider {
+    fn volume_slider(&self, frame:Rect) -> Slider {
+        let slider=
         Slider::with_interaction(self.volume_level.binding(), self.volume_interaction.clone())
             .style(SliderStyle::VerticalLevel)
             .label(self.language().text("Volume", "音量"))
             .range(0.0..=100.0)
             .step(1.0)
-            .enabled(self.system_bar.get().volume.available)
+            .enabled(self.system_bar.get().volume.available);
+        if frame.size.width>frame.size.height{slider.horizontal_level()}else{slider}
     }
     fn hit(&self, bounds: Rect, position: Point) -> Option<Hit> {
         let visible = self.ordered_items();
@@ -384,34 +328,23 @@ impl<C: View> ControlCenterLayer<C> {
                 .contains(position)
                 .then_some(Hit::Back);
         }
-        let start_y = Self::tile_start_y(panel);
-        for (index, item) in visible.iter().enumerate() {
-            if Self::tile_rect(panel, index, start_y).contains(position) {
-                return Some(Hit::Item {
-                    id: item.id.clone(),
-                });
+        let grid=self.grid();
+        let body=body(panel);
+        if !body.contains(position){return None;}
+        for item in visible {
+            let r=self.slot_rect(panel,grid.0[&item.id]);
+            if r.contains(position){
+                if matches!(item.action,ItemAction::ShowNetwork) && position.x<r.origin.x+40. {
+                    return Some(Hit::NetworkToggle);
+                }
+                return Some(Hit::Item{id:item.id});
             }
         }
         None
     }
 
-    fn save_preferences(&self) {
-        if let Err(error) = self.preferences.borrow().save() {
-            eprintln!("failed to save Control Center preferences: {error}");
-        }
-    }
-
     fn open_customizer(&self) {
-        let available = customization_items(&self.apps.get())
-            .into_iter()
-            .map(|item| item.id)
-            .collect::<Vec<_>>();
-        if self.preferences.borrow_mut().reconcile(&available) {
-            self.save_preferences();
-        }
-        self.windows
-            .update(|windows| windows.open_control_center_editor());
-        self.open.set(false);
+        self.interaction.borrow_mut().layout.editing=true;
     }
 
     fn activate(&self, item: &Item) {
@@ -478,15 +411,7 @@ impl<C: View> ControlCenterLayer<C> {
     }
 
     fn activate_grid_item(&self, item: &Item) {
-        let keep_open = matches!(
-            item.action,
-            ItemAction::ShowNetwork | ItemAction::ShowBattery | ItemAction::ShowApplicationCard { .. }
-        );
         self.activate(item);
-        if !keep_open {
-            self.open.set(false);
-            self.detail.set(None);
-        }
     }
 
     fn set_volume(&self, level: f32) {
@@ -533,15 +458,9 @@ impl<C: View> ControlCenterLayer<C> {
         if !self.volume_interaction.is_dragging() {
             self.volume_level.set_if_changed(f32::from(volume.level));
         }
-        let brightness = State::new(0.62);
-        Slider::new(brightness.binding())
-            .style(SliderStyle::VerticalLevel)
-            .label(self.language().text("Brightness unavailable", "明るさは調整できません"))
-            .enabled(false)
-            .paint(Self::brightness_rect(panel), context);
-        self.volume_slider()
-            .paint(Self::volume_slider_rect(panel), context);
-        let frame = Self::volume_slider_rect(panel);
+        self.volume_slider(panel)
+            .paint(panel, context);
+        let frame = panel;
         Icon::new(if volume.muted || volume.level == 0 {
             SymbolName::VolumeMute
         } else {
@@ -551,7 +470,7 @@ impl<C: View> ControlCenterLayer<C> {
         .color(context.theme.shell.secondary_text)
         .accessibility_label(self.language().text("Volume", "音量"))
         .paint(
-            Rect::new(frame.origin.x + 17.0, frame.origin.y + 94.0, 26.0, 26.0),
+            Rect::new(frame.origin.x + 17.0, frame.origin.y + frame.size.height - 36.0, 26.0, 26.0),
             context,
         );
     }
@@ -951,31 +870,35 @@ impl<C: View> ControlCenterLayer<C> {
         } else {
             context.theme.slider.level_track
         };
-        Rectangle::new()
-            .color(RectangleColor::Custom(color))
-            .radius(CornerRadius::Full)
-            .paint(bounds, context);
-        Icon::new(item.symbol)
-            .size(24.0)
-            .color(context.theme.colors.text_primary)
-            .accessibility_label(title)
-            .paint(bounds, context);
-        if focused {
-            Self::paint_focus_ring(bounds, CornerRadius::Full, context);
-        }
-        if hovered || focused {
-            Text::caption(title)
-                .color(context.theme.shell.primary_text)
-                .alignment(TextAlignment::End)
-                .paint(
-                    Rect::new(
-                        bounds.origin.x - TILE_LABEL_WIDTH - TILE_LABEL_GAP,
-                        bounds.origin.y + 18.0,
-                        TILE_LABEL_WIDTH,
-                        24.0,
-                    ),
-                    context,
-                );
+        let active=match item.action{
+            ItemAction::ShowNetwork=>Some(self.system_bar.get().network.enabled()),
+            ItemAction::ToggleInput=>Some(self.system_bar.get().japanese_input),
+            _=>None,
+        };
+        let wide=bounds.size.width>100.;
+        let icon=if wide{Rect::new(bounds.origin.x,bounds.origin.y,40.,bounds.size.height)}else{bounds};
+        Rectangle::new().color(RectangleColor::Custom(color)).radius(CornerRadius::Medium).paint(bounds,context);
+        Icon::new(item.symbol).size(24.)
+            .color(if active==Some(true){context.theme.colors.accent}else{context.theme.colors.text_primary})
+            .accessibility_label(title).paint(icon,context);
+        if focused{Self::paint_focus_ring(bounds,CornerRadius::Medium,context);}
+        if wide{
+            let x=bounds.origin.x+40.;
+            let y=bounds.origin.y+bounds.size.height*0.5;
+            Text::caption(title).paint(Rect::new(x,y-if active.is_some(){22.}else{12.},bounds.size.width-46.,24.),context);
+            if let Some(enabled)=active{
+                let state=if enabled{self.language().text("On","オン")}else{self.language().text("Off","オフ")};
+                Text::caption(state).color(context.theme.shell.secondary_text).paint(Rect::new(x,y,bounds.size.width-46.,22.),context);
+            }
+        }else{
+            if active==Some(true){
+                Rectangle::new().color(RectangleColor::Custom(context.theme.colors.text_primary)).radius(CornerRadius::Full)
+                    .paint(Rect::new(bounds.origin.x+bounds.size.width*0.5-6.,bounds.origin.y+bounds.size.height-10.,12.,3.),context);
+            }
+            if hovered||focused{
+                Text::caption(title).color(context.theme.shell.primary_text).alignment(TextAlignment::End)
+                    .paint(Rect::new(bounds.origin.x-TILE_LABEL_WIDTH-TILE_LABEL_GAP,bounds.origin.y+18.,TILE_LABEL_WIDTH,24.),context);
+            }
         }
     }
     fn paint_panel(
@@ -1005,12 +928,7 @@ impl<C: View> ControlCenterLayer<C> {
             }
             return;
         }
-        self.paint_volume(panel, context);
-
-        let start_y = Self::tile_start_y(panel);
-        for (index, item) in visible.iter().enumerate() {
-            self.paint_tile(item, Self::tile_rect(panel, index, start_y), context);
-        }
+        self.paint_layout(panel,visible,context);
         self.editor_button().paint(Self::edit_rect(panel), context);
     }
 }
@@ -1026,16 +944,27 @@ impl<C: View> View for ControlCenterLayer<C> {
         if !open && self.interaction.borrow().damage.is_none() {
             return;
         }
+        let hold=self.interaction.borrow().hold;
+        if let Some((_,deadline))=hold{
+            if !open || self.detail.get().is_some(){
+                self.interaction.borrow_mut().hold=None;
+            }else if Instant::now()>=deadline{
+                let mut state=self.interaction.borrow_mut();
+                state.hold=None;
+                state.pressed=None;
+                state.layout.editing=true;
+            }else{context.request_redraw_in_at(bounds,deadline);}
+        }
         let visible = self.ordered_items();
         let detail = if open {
             self.detail.get()
         } else {
             self.interaction.borrow().closing_detail.clone()
         };
-        let panel = Self::panel_for_detail(bounds, visible.len(), detail.is_some());
+        let panel = if detail.is_some(){Self::panel_for_detail(bounds,0,true)}else{self.grid_panel(bounds)};
         let margin = context.theme.surface.shadow_outset(&context.theme.shadows)
             .max(TILE_LABEL_WIDTH + TILE_LABEL_GAP) + 2.0;
-        let grid_panel = Self::panel_for_detail(bounds, visible.len(), false);
+        let grid_panel = self.grid_panel(bounds);
         let detail_panel = Self::panel_for_detail(bounds, visible.len(), true);
         let scope_bounds = Self::surface_rect(grid_panel, false).union(Self::surface_rect(detail_panel, true));
         let current_damage = scope_bounds.expanded(margin);
@@ -1070,7 +999,7 @@ impl<C: View> View for ControlCenterLayer<C> {
                 anchor: Point::new(panel.origin.x + panel.size.width, panel.origin.y),
                 scale: context.theme.motion.menu_closed_scale
                     + (1.0 - context.theme.motion.menu_closed_scale) * amount,
-                offset: Point::new(0.0, 0.0),
+                offset: Point::new(0.0, -6.0 * (1.0-amount)),
                 opacity: amount,
             };
             interaction.presented = Some(transform);
@@ -1138,8 +1067,18 @@ impl<C: View> View for ControlCenterLayer<C> {
         context: &mut EventContext<'_>,
     ) -> EventResult {
         let was_open = self.open.get();
-        let result = self.handle_input(bounds, event, context);
+        let result = if let ViewEvent::Touch{id,phase,position}=*event
+            && was_open && (position.y>=bounds.origin.y+PANEL_TOP || self.interaction.borrow().touch.is_some()){
+            self.touch_input(bounds,id,phase,position,context)
+        }else{self.handle_input(bounds,event,context)};
         let is_open = self.open.get();
+        if was_open && !is_open{
+            let mut state=self.interaction.borrow_mut();
+            state.touch=None;
+            state.hold=None;
+            state.pressed=None;
+            state.layout=LayoutState::default();
+        }
         if !self.external_transition && was_open != is_open {
             context.set_keyboard_capture(is_open);
         }
@@ -1148,6 +1087,44 @@ impl<C: View> View for ControlCenterLayer<C> {
 }
 
 impl<C: View> ControlCenterLayer<C> {
+    fn touch_input(&self,bounds:Rect,id:u64,phase:viewkit::platform::TouchPhase,position:Point,c:&mut EventContext<'_>)->EventResult{
+        use viewkit::platform::TouchPhase;
+        let current=self.interaction.borrow().touch;
+        let pointer=match (phase,current){
+            (TouchPhase::Started,None)=>{
+                self.interaction.borrow_mut().touch=Some((id,position,false));
+                ViewEvent::PointerPressed{position,button:PointerButton::Primary}
+            }
+            (TouchPhase::Moved,Some((active,previous,scrolling))) if active==id=>{
+                let dy=position.y-previous.y;
+                if (scrolling||dy.abs()>7.)&&!self.interaction.borrow().layout.editing&&!self.volume_interaction.is_dragging()&&self.detail.get().is_none(){
+                    let mut state=self.interaction.borrow_mut();
+                    state.hold=None;
+                    state.pressed=None;
+                    state.touch=Some((id,position,true));
+                    ViewEvent::Scroll{position,delta_x:0.,delta_y:dy}
+                }else{ViewEvent::PointerMoved{position}}
+            }
+            (TouchPhase::Ended,Some((active,_,scrolling))) if active==id=>{
+                self.interaction.borrow_mut().touch=None;
+                if scrolling{return EventResult::Consumed;}
+                ViewEvent::PointerReleased{position,button:PointerButton::Primary}
+            }
+            (TouchPhase::Cancelled,Some((active,_,_))) if active==id=>{
+                let mut state=self.interaction.borrow_mut();
+                state.touch=None;
+                state.hold=None;
+                state.pressed=None;
+                state.layout.drag=None;
+                self.volume_interaction.reset();
+                ViewEvent::PointerLeft
+            }
+            _=>return EventResult::Consumed,
+        };
+        self.handle_input(bounds,&pointer,c);
+        EventResult::Consumed
+    }
+
     fn handle_input(
         &self,
         bounds: Rect,
@@ -1155,6 +1132,7 @@ impl<C: View> ControlCenterLayer<C> {
         context: &mut EventContext<'_>,
     ) -> EventResult {
         if !self.open.get() {
+            self.interaction.borrow_mut().layout=LayoutState::default();
             self.volume_interaction.reset();
             self.detail.set_if_changed(None);
             let result = self.content.handle_event(bounds, event, context);
@@ -1276,10 +1254,25 @@ impl<C: View> ControlCenterLayer<C> {
         if edit_result.is_consumed() {
             return edit_result;
         }
+        match event{
+            ViewEvent::PointerPressed{position,button:PointerButton::Primary}
+                if body(panel).contains(*position) && !self.interaction.borrow().layout.editing &&
+                !self.volume_rect(panel).is_some_and(|r|r.contains(*position))=>{
+                    self.interaction.borrow_mut().hold=Some((*position,Instant::now()+Duration::from_millis(500)));
+                    context.request_redraw();
+                }
+            ViewEvent::PointerMoved{position}=>{
+                let mut state=self.interaction.borrow_mut();
+                if state.hold.is_some_and(|(p,_)|(p.x-position.x).abs()+(p.y-position.y).abs()>8.){state.hold=None;}
+            }
+            ViewEvent::PointerReleased{..}|ViewEvent::PointerLeft|ViewEvent::Scroll{..}=>self.interaction.borrow_mut().hold=None,
+            _=>{}
+        }
+        if self.layout_event(panel,event,context){return EventResult::Consumed;}
         let before_volume = self.volume_level.get();
-        let slider_result =
-            self.volume_slider()
-                .handle_event(Self::volume_slider_rect(panel), event, context);
+        let slider_result = if let Some(frame)=self.volume_rect(panel){
+            self.volume_slider(frame)
+                .handle_event(frame,event,context)}else{EventResult::Ignored};
         let after_volume = self.volume_level.get();
         if (before_volume - after_volume).abs() >= 0.5 {
             self.set_volume(after_volume);
@@ -1347,6 +1340,10 @@ impl<C: View> ControlCenterLayer<C> {
                 let pressed = self.interaction.borrow_mut().pressed.take();
                 match (pressed, released) {
                     (Some(Hit::Edit), Some(Hit::Edit)) => self.open_customizer(),
+                    (Some(Hit::NetworkToggle),Some(Hit::NetworkToggle))=>{
+                        let net=self.system_bar.get().network;
+                        if net.available(){self.set_network_enabled(!net.enabled());}
+                    }
                     (Some(Hit::Mute), Some(Hit::Mute)) => self.toggle_mute(),
                     (Some(Hit::Item { id }), Some(Hit::Item { id: released }))
                         if id == released =>
@@ -1748,6 +1745,80 @@ mod tests {
         assert!(schedule.deadline().is_none());
         assert!(layer.interaction.borrow().closing_detail.is_none());
         assert!(layer.interaction.borrow().damage.is_none());
+    }
+
+    #[test]
+    fn touch_detail_and_cancel_leave_grid_open() {
+        use viewkit::{platform::TouchPhase, typography::TextMeasurer};
+        let layer = layer();
+        let bounds = Rect::new(0.,0.,800.,600.);
+        let panel = layer.grid_panel(bounds);
+        let frame = layer.slot_rect(panel,layer.grid().0["builtin.network"]);
+        let position = Point::new(frame.origin.x+65.,frame.origin.y+30.);
+        let theme = Theme::current();
+        let mut measurer = TextMeasurer::new();
+        let mut context = EventContext::new(&theme,&theme.typography,&mut measurer);
+        for phase in [TouchPhase::Started,TouchPhase::Cancelled,TouchPhase::Ended] {
+            layer.handle_event(bounds,&ViewEvent::Touch{id:1,phase,position},&mut context);
+        }
+        assert!(layer.detail.get().is_none());
+        for phase in [TouchPhase::Started,TouchPhase::Ended] {
+            layer.handle_event(bounds,&ViewEvent::Touch{id:2,phase,position},&mut context);
+        }
+        assert_eq!(layer.detail.get(),Some(ControlCenterDetail::Network));
+        assert!(layer.open.get());
+    }
+
+    #[test]
+    fn editor_moves_and_restores_without_creating_a_window(){
+        use viewkit::typography::TextMeasurer;
+        let layer=layer();
+        let dir=std::env::temp_dir().join(format!("binder-grid-{}",std::process::id()));
+        let file=dir.join("preferences");
+        *layer.preferences.borrow_mut()=ControlCenterPreferences::with_test_storage(file.clone());
+        let bounds=Rect::new(0.,0.,800.,600.);
+        let theme=Theme::current();
+        let mut measurer=TextMeasurer::new();
+        let mut context=EventContext::new(&theme,&theme.typography,&mut measurer);
+        let initial=layer.grid_panel(bounds);
+        layer.handle_event(bounds,&ViewEvent::PointerPressed{button:PointerButton::Secondary,position:Point::new(initial.origin.x+20.,initial.origin.y+50.)},&mut context);
+        let p=layer.grid_panel(bounds);
+        assert!(p.size.width>initial.size.width && layer.open.get());
+        let start=layer.slot_rect(p,layer.grid().0["builtin.input"]);
+        let point=Point::new(start.origin.x+30.,start.origin.y+30.);
+        let mut drag=|position,end|{
+            layer.handle_event(bounds,&ViewEvent::PointerPressed{button:PointerButton::Primary,position},&mut context);
+            layer.handle_event(bounds,&ViewEvent::PointerReleased{button:PointerButton::Primary,position:end},&mut context);
+        };
+        drag(point,Point::new(point.x,point.y+140.));
+        assert_eq!(layer.grid().0["builtin.input"].y,2);
+        assert_eq!(Grid::parse(&std::fs::read_to_string(&file).unwrap()),Some(layer.grid()));
+        let reset=Point::new(p.origin.x+30.,p.origin.y+15.);
+        drag(reset,reset);
+        assert_eq!(layer.grid().0["builtin.input"].y,0);
+        assert!(layer.preferences.borrow().grid.is_none());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn grid_keeps_holes_and_matches_hit_testing_after_scroll(){
+        let layer=layer();
+        let bounds=Rect::new(0.,0.,800.,340.);
+        let mut grid=Grid::default();
+        assert!(grid.place("builtin.network",Slot{x:2,y:8,w:2,h:1}));
+        layer.preferences.borrow_mut().grid=Some(grid);
+        let panel=layer.grid_panel(bounds);
+        assert!(panel.origin.y+panel.size.height<bounds.size.height);
+        assert_eq!(layer.ordered_items().len(),1);
+        layer.interaction.borrow_mut().layout.scroll=8.*metrics::CONTROL_PITCH;
+        let origin=body(panel).origin;
+        assert_eq!(layer.hit(bounds,Point::new(origin.x+20.,origin.y+20.)),None);
+        assert_eq!(layer.hit(bounds,Point::new(origin.x+160.,origin.y+20.)),Some(Hit::NetworkToggle));
+        assert_eq!(layer.hit(bounds,Point::new(origin.x+210.,origin.y+20.)),Some(Hit::Item{id:"builtin.network".into()}));
+        layer.preferences.borrow_mut().grid=Some(Grid::default());
+        assert!(layer.ordered_items().is_empty());
+        assert!(layer.volume_rect(panel).is_none());
     }
 
     #[test]

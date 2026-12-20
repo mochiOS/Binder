@@ -75,46 +75,42 @@ fn from_registration(item: &StatusItem, source: &str) -> Result<Item, &'static s
         registration: item.clone(),
     })
 }
+pub(super) const VOLUME: &str = "app.org.mochios.settings:volume";
+
 fn system_registrations() -> StatusItemRegistry {
-    let mut registry = StatusItemRegistry::new();
-    for (kind, title, symbol) in [
-        (
-            SystemStatusItem::InputMethod,
-            "Input Method",
-            SymbolName::Keyboard,
-        ),
-        (
-            SystemStatusItem::Notifications,
-            "Notifications",
-            SymbolName::Bell,
-        ),
-        (
-            SystemStatusItem::Battery,
-            "Battery",
-            SymbolName::BatteryFull,
-        ),
-        (SystemStatusItem::Network, "Wi-Fi", SymbolName::Wifi),
-    ] {
-        registry
-            .register(
-                StatusItem::system(kind, title, symbol.asset_name()).expect("system registration"),
-            )
-            .expect("system registry capacity");
-    }
-    registry
+    #[cfg(target_os="mochios")]
+    let manifest = fs::read_to_string("/system/applications/Settings.app/manifest.toml").unwrap_or_default();
+    #[cfg(not(target_os="mochios"))]
+    let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../settings/manifest.toml"));
+    StatusItemRegistry::from_settings_manifest(&manifest, |kind| match kind {
+        SystemStatusItem::InputMethod => SymbolName::Keyboard,
+        SystemStatusItem::Notifications => SymbolName::Bell,
+        SystemStatusItem::Battery => SymbolName::BatteryFull,
+        SystemStatusItem::Network => SymbolName::Wifi,
+    }.asset_name()).unwrap_or_else(|error| {
+        eprintln!("Invalid Settings control declarations: {error:?}");
+        StatusItemRegistry::new()
+    })
 }
+
+pub(super) fn volume_registered() -> bool {
+    thread_local! { static REGISTERED: bool = system_registrations().items().any(|item|item.id()==VOLUME); }
+    REGISTERED.with(|registered|*registered)
+}
+
 pub(crate) fn catalog(apps: &[AppInfo]) -> Vec<Item> {
     CATALOG.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.apps.as_deref() != Some(apps) {
             let mut registry = system_registrations();
-            for item in apps.iter().flat_map(read_app_items) {
+            for item in apps.iter().flat_map(read_app_items).filter(|item| item.id != VOLUME) {
                 if let Err(error) = registry.register(item.registration) {
                     eprintln!("status item registration rejected: {error:?}");
                 }
             }
             let items = registry
                 .items()
+                .filter(|entry| entry.id() != VOLUME)
                 .map(|entry| {
                     let source = apps
                         .iter()
