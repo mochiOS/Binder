@@ -163,7 +163,23 @@ impl<C: View> ControlCenterLayer<C> {
             let t = tray(p);
             c.display_list.push(DrawCommand::PushClip { rect: t });
             let offset = self.interaction.borrow().layout.tray_scroll;
-            for (i, (id, label)) in self.choices(&grid).into_iter().enumerate() {
+            let choices = self.choices(&grid);
+            if choices.is_empty() {
+                Text::caption(
+                    self.language()
+                        .text("All controls added", "すべて追加済みです"),
+                )
+                .paint(
+                    Rect::new(
+                        t.origin.x + 6.,
+                        t.origin.y,
+                        (t.size.width - 12.).max(0.),
+                        44.,
+                    ),
+                    c,
+                );
+            }
+            for (i, (id, label)) in choices.into_iter().enumerate() {
                 if self.interaction.borrow().layout.selected.as_ref() == Some(&id) {
                     Self::paint_focus_ring(
                         Rect::new(

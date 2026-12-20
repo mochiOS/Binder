@@ -1,3 +1,4 @@
+use viewkit::draw_command::DrawCommand;
 use super::desktop_metrics as metrics;
 use appcore::localization::Language;
 use std::cell::{Cell, RefCell};
@@ -475,18 +476,33 @@ impl<C: View> ControlCenterLayer<C> {
         self.volume_slider(panel)
             .paint(panel, context);
         let frame = panel;
-        Icon::new(if volume.muted || volume.level == 0 {
+        let symbol = if volume.muted || volume.level == 0 {
             SymbolName::VolumeMute
         } else {
             SymbolName::VolumeHigh
-        })
-        .size(22.0)
-        .color(context.theme.shell.secondary_text)
-        .accessibility_label(self.language().text("Volume", "音量"))
-        .paint(
-            Rect::new(frame.origin.x + 17.0, frame.origin.y + frame.size.height - 36.0, 26.0, 26.0),
-            context,
-        );
+        };
+        let icon = Rect::new(frame.origin.x + 17., frame.origin.y + frame.size.height - 36., 26., 26.);
+        let paint = |color, context: &mut PaintContext<'_>| {
+            Icon::new(symbol)
+                .size(22.)
+                .color(color)
+                .accessibility_label(self.language().text("Volume", "音量"))
+                .paint(icon, context);
+        };
+        paint(context.theme.shell.secondary_text, context);
+        // The white level can cut through the symbol at intermediate values.
+        let fraction = (self.volume_level.get() / 100.).clamp(0., 1.);
+        if fraction > 0. {
+            let Rect { origin, size } = frame;
+            let rect = if size.width > size.height {
+                Rect::new(origin.x, origin.y, size.width * fraction, size.height)
+            } else {
+                Rect::new(origin.x, origin.y + size.height * (1. - fraction), size.width, size.height * fraction)
+            };
+            context.display_list.push(DrawCommand::PushClip { rect });
+            paint(Color::BLACK, context);
+            context.display_list.push(DrawCommand::PopClip);
+        }
     }
 
     // Registered app rows and built-in details share the same native layout.
