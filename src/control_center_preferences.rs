@@ -19,6 +19,7 @@ fn config_path() -> std::path::PathBuf {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ControlCenterPreferences {
+    pub(crate) grid: Option<Grid>,
     order: Vec<String>,
     placements: BTreeMap<String, StatusItemPlacement>,
     storage_path: Option<std::path::PathBuf>,
@@ -176,6 +177,13 @@ impl ControlCenterPreferences {
         } else {
             "status-area=automatic\n"
         });
+        if let Some(grid) = &self.grid {
+            contents.push_str("grid=1\n");
+            for (id, cell) in &grid.0 {
+                let Cell { x, y, w, h } = *cell;
+                contents.push_str(&format!("cell={id} {x} {y} {w} {h}\n"));
+            }
+        }
         for id in &self.order {
             contents.push_str(&format!("item={id}\n"));
         }
@@ -192,6 +200,7 @@ impl ControlCenterPreferences {
 
     fn parse(text: &str) -> Self {
         let mut preferences = Self::default();
+        preferences.grid = Grid::parse(text);
         let mut ordered = HashSet::new();
         for line in text.lines().map(str::trim) {
             if let Some(value) = line.strip_prefix("status-area=") {
@@ -222,6 +231,65 @@ impl ControlCenterPreferences {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cell {
+    pub x: u8,
+    pub y: u8,
+    pub w: u8,
+    pub h: u8,
+}
+
+impl Cell {
+    pub const SIZES: [(u8, u8); 5] = [(1, 1), (2, 1), (1, 2), (2, 2), (4, 1)];
+    fn valid(self) -> bool {
+        Self::SIZES.contains(&(self.w, self.h)) && self.x <= 4 - self.w && self.y <= 64 - self.h
+    }
+    fn overlaps(self, b: Self) -> bool {
+        self.x < b.x + b.w && b.x < self.x + self.w && self.y < b.y + b.h && b.y < self.y + self.h
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Grid(pub(crate) BTreeMap<String, Cell>);
+
+impl Grid {
+    pub fn place(&mut self, id: &str, cell: Cell) -> bool {
+        if !valid_id(id)
+            || !cell.valid()
+            || self
+                .0
+                .iter()
+                .any(|(other, b)| other != id && cell.overlaps(*b))
+        {
+            return false;
+        }
+        self.0.insert(id.to_owned(), cell);
+        true
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        if !text.lines().any(|s| s.trim() == "grid=1") {
+            return None;
+        }
+        let mut grid = Self::default();
+        for line in text.lines().filter_map(|s| s.trim().strip_prefix("cell=")) {
+            let mut fields = line.split_ascii_whitespace();
+            let id = fields.next()?;
+            let mut number = || fields.next()?.parse::<u8>().ok();
+            let cell = Cell {
+                x: number()?,
+                y: number()?,
+                w: number()?,
+                h: number()?,
+            };
+            if fields.next().is_some() || grid.0.contains_key(id) || !grid.place(id, cell) {
+                return None;
+            }
+        }
+        Some(grid)
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 384
@@ -233,6 +301,48 @@ fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sparse_grid_round_trip() {
+        let mut prefs =
+            ControlCenterPreferences::parse("grid=1\ncell=a 0 0 2 2\ncell=b 3 1 1 2\npinned=c\n");
+        let grid = prefs.grid.as_mut().unwrap();
+        assert!(!grid.place(
+            "a",
+            Cell {
+                x: 2,
+                y: 0,
+                w: 2,
+                h: 2
+            }
+        ));
+        assert_eq!(grid.0["a"].x, 0);
+        assert!(!grid.place(
+            "b",
+            Cell {
+                x: 255,
+                y: 0,
+                w: 1,
+                h: 2
+            }
+        ));
+        assert!(grid.place(
+            "a",
+            Cell {
+                x: 0,
+                y: 7,
+                w: 4,
+                h: 1
+            }
+        ));
+        assert_eq!(ControlCenterPreferences::parse(&prefs.to_text()), prefs);
+        prefs.grid.as_mut().unwrap().0.clear();
+        assert_eq!(
+            ControlCenterPreferences::parse(&prefs.to_text()).grid,
+            Some(Grid::default())
+        );
+        assert!(Grid::parse("grid=1\ncell=a 0 0 3 1").is_none());
+        assert!(Grid::parse("grid=1\ncell=a 0 0 1 1\ncell=b 0 0 1 1").is_none());
+    }
     #[test]
     fn status_visibility_round_trips_without_affecting_item_placements() {
         let mut preferences =
