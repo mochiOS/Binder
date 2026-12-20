@@ -743,8 +743,9 @@ fn create_decoration(
     )?;
     token_request(compositor, OP_DAMAGE, surface)?;
 
-    let mut attach = [0u8; 36];
+    let mut attach = [0u8; 40];
     put_u32(&mut attach, 0, OP_DECOR_ATTACH)?;
+    put_u32(&mut attach, 36, dock_inset(style.scale, viewkit::appearance::dock_always_visible()))?;
     put_u64(&mut attach, 4, window)?;
     put_u64(&mut attach, 12, surface)?;
     put_u32(
@@ -997,6 +998,14 @@ fn token_request(compositor: u64, opcode: u32, token: u64) -> Result<(), Decorat
     token_reply(compositor, opcode, token).map(|_| ())
 }
 
+fn dock_inset(scale: f32, pinned: bool) -> u32 {
+    if pinned {
+        (crate::ui::desktop_metrics::DOCK_HEIGHT * scale).round() as u32
+    } else {
+        0
+    }
+}
+
 fn maximize_request(
     compositor: u64,
     decoration: &Decoration,
@@ -1006,10 +1015,7 @@ fn maximize_request(
     let mut request = [0u8; 20];
     put_u32(&mut request, 0, OP_DECOR_TOGGLE_MAXIMIZE)?;
     put_u64(&mut request, 4, decoration.window)?;
-    if pinned {
-        let height = crate::ui::desktop_metrics::DOCK_HEIGHT * decoration.style.scale;
-        put_u32(&mut request, 12, height.round() as u32)?;
-    }
+    put_u32(&mut request, 12, dock_inset(decoration.style.scale, pinned))?;
     put_u32(&mut request, 16, u32::from(refit_only))?;
     ipc_call(compositor, &request)
 }
