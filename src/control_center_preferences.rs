@@ -267,6 +267,32 @@ impl Grid {
         true
     }
 
+    // Never relocate a neighbour to make room for a drop.
+    pub fn resize(&mut self, id: &str, width: f32, height: f32, supported: &[(u8, u8)]) -> bool {
+        let Some(&origin) = self.0.get(id) else {
+            return false;
+        };
+        if !width.is_finite() || !height.is_finite() {
+            return false;
+        }
+        let nearest = Cell::SIZES
+            .into_iter()
+            .filter(|size| supported.contains(size))
+            .map(|(w, h)| {
+                let distance = (width - f32::from(w)).powi(2) + (height - f32::from(h)).powi(2);
+                (distance, Cell { w, h, ..origin })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.is_some_and(|(_, cell)| self.place(id, cell))
+    }
+
+    pub fn move_to(&mut self, id: &str, x: u8, y: u8) -> bool {
+        let Some(&origin) = self.0.get(id) else {
+            return false;
+        };
+        self.place(id, Cell { x, y, ..origin })
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         if !text.lines().any(|s| s.trim() == "grid=1") {
             return None;
@@ -301,6 +327,21 @@ fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resize_snaps_only_to_supported_shapes_and_rejects_collisions() {
+        let mut g = Grid::parse("grid=1\ncell=a 0 0 1 1\ncell=b 2 0 1 1").unwrap();
+        assert!(g.resize("a", 1.8, 1.9, &Cell::SIZES));
+        assert_eq!((g.0["a"].w, g.0["a"].h), (2, 2));
+        let before = g.clone();
+        assert!(!g.move_to("a", 1, 0));
+        assert!(!g.resize("a", 4., 1., &Cell::SIZES));
+        assert!(!g.resize("a", 3., 1., &[(3, 1)]));
+        assert_eq!(g, before);
+        assert!(g.move_to("a", 2, 2));
+        assert!(g.resize("a", 2., 2., &[(1, 2)]));
+        assert_eq!(g.0["a"].w, 1);
+    }
+
     #[test]
     fn sparse_grid_round_trip() {
         let mut prefs =
