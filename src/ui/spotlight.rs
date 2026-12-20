@@ -212,7 +212,7 @@ impl<C: View> SpotlightLayer<C> {
             state.pressed_result = None;
         }
         if let Err(error) = SpotlightState::request_file_index(&self.state, index_home_files) {
-            eprintln!("Spotlight file search could not start: {error}");
+            binder_error!("Spotlight file search could not start: {error}");
         }
         self.hovered.set(None);
     }
@@ -486,7 +486,7 @@ impl<C: View> SpotlightLayer<C> {
             }
             SearchAction::System(action) => {
                 if let Err(error) = self.platform.borrow().perform_system_action(action) {
-                    eprintln!("Spotlight system action failed: {error:?}");
+                    binder_error!("Spotlight system action failed: {error:?}");
                 }
                 self.close(context);
             }
@@ -854,7 +854,7 @@ fn open_file(path: &Path) {
             appcore::document::AssociationRoles::VIEW,
         )
     {
-        eprintln!("Spotlight could not open {path}: {error:?}");
+        binder_error!("Spotlight could not open {path}: {error:?}");
     }
 }
 

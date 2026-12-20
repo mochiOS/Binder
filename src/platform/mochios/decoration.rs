@@ -439,7 +439,7 @@ impl DecorationManager {
                 Ok(()) => Ok(true),
                 // Reopen applications without a mapped window. Older
                 // compositors also report EINVAL for an unknown operation.
-                Err(error) if matches!(error.0, syscall::ENOENT | syscall::EINVAL) => Ok(false),
+                Err(error) if matches!(error.0.wrapping_neg(), syscall::ENOENT | syscall::EINVAL) => Ok(false),
                 Err(error) => Err(error),
             };
         }

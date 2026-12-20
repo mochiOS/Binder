@@ -88,7 +88,7 @@ fn system_registrations() -> StatusItemRegistry {
         SystemStatusItem::Battery => SymbolName::BatteryFull,
         SystemStatusItem::Network => SymbolName::Wifi,
     }.asset_name()).unwrap_or_else(|error| {
-        eprintln!("Invalid Settings control declarations: {error:?}");
+        binder_error!("Invalid Settings control declarations: {error:?}");
         StatusItemRegistry::new()
     })
 }
@@ -105,7 +105,7 @@ pub(crate) fn catalog(apps: &[AppInfo]) -> Vec<Item> {
             let mut registry = system_registrations();
             for item in apps.iter().flat_map(read_app_items).filter(|item| item.id != VOLUME) {
                 if let Err(error) = registry.register(item.registration) {
-                    eprintln!("status item registration rejected: {error:?}");
+                    binder_error!("status item registration rejected: {error:?}");
                 }
             }
             let items = registry
@@ -143,7 +143,7 @@ pub(crate) fn read_app_items(app: &AppInfo) -> Vec<Item> {
         return Vec::new();
     };
     parse_app_items(&text, app).unwrap_or_else(|error| {
-        eprintln!(
+        binder_error!(
             "ignored invalid status registration for {}: {error}",
             app.bundle_id
         );

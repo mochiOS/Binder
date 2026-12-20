@@ -187,7 +187,7 @@ impl View for HostSurface {
             _ => return EventResult::Ignored,
         };
         if let Err(error) = surface.send_event(event) {
-            eprintln!("failed to deliver preview input: {error}");
+            binder_error!("failed to deliver preview input: {error}");
         }
         context.request_redraw();
         EventResult::Consumed

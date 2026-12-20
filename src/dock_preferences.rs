@@ -62,7 +62,7 @@ impl DockPreferences {
                     "Binder.app: could not read Dock preferences: {error}\n"
                 ));
                 #[cfg(not(target_os = "mochios"))]
-                eprintln!("Binder.app: could not read Dock preferences: {error}");
+                binder_error!("Binder.app: could not read Dock preferences: {error}");
                 Self {
                     loading: true,
                     ..Self::default()

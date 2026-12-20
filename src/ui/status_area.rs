@@ -281,7 +281,7 @@ impl<C: View> StatusAreaLayer<C> {
                     let mut preferences = preferences.borrow_mut();
                     preferences.set_always_show_status(value);
                     if let Err(error) = preferences.save() {
-                        eprintln!("failed to save StatusArea setting: {error}");
+                        binder_error!("failed to save StatusArea setting: {error}");
                     }
                 }),
             );

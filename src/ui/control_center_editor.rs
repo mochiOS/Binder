@@ -165,7 +165,7 @@ impl ControlCenterEditorView {
                 let mut preferences = preferences.borrow_mut();
                 if preferences.set_placement(&id, placement) {
                     if let Err(error) = preferences.save() {
-                        eprintln!("failed to save status item placement: {error}");
+                        binder_error!("failed to save status item placement: {error}");
                     }
                 }
             })
@@ -197,7 +197,7 @@ impl ControlCenterEditorView {
 
     fn save_preferences(&self) {
         if let Err(error) = self.preferences.borrow().save() {
-            eprintln!("failed to save Control Center preferences: {error}");
+            binder_error!("failed to save Control Center preferences: {error}");
         }
     }
 

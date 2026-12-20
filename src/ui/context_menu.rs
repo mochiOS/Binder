@@ -123,7 +123,7 @@ where
             .borrow_mut()
             .complete_context_menu(request_id, command_id)
         {
-            eprintln!("failed to complete context menu: {error:?}");
+            binder_error!("failed to complete context menu: {error:?}");
         }
         self.state.set(None);
         context.request_redraw_in(

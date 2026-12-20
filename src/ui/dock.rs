@@ -212,7 +212,7 @@ where
                 preferences.unpin(bundle_id)
             };
             if changed && let Err(error) = preferences.save() {
-                eprintln!("failed to save Dock preferences: {error}");
+                binder_error!("failed to save Dock preferences: {error}");
             }
         });
     }
@@ -680,7 +680,7 @@ where
         if running_process.is_some()
             && let Err(error) = self.platform.borrow().activate_application(process_id)
         {
-            eprintln!("failed to activate app {}: {error:?}", app.bundle_id);
+            binder_error!("failed to activate app {}: {error:?}", app.bundle_id);
         }
 
         let mut activation = ProcessActivation::NoWindow;
@@ -1172,7 +1172,7 @@ where
                             self.preferences.update(|preferences| {
                                 moved = preferences.move_pin_bundle(&from_bundle, &to_bundle);
                                 if moved && let Err(error) = preferences.save() {
-                                    eprintln!("failed to save Dock preferences: {error}");
+                                    binder_error!("failed to save Dock preferences: {error}");
                                 }
                             });
                         }

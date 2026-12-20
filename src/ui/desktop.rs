@@ -625,7 +625,7 @@ impl View for PlatformRefreshView {
                     if let Err(error) =
                         platform.request_window_close(request.process_id, request.window)
                     {
-                        eprintln!("failed to request window close: {error:?}",);
+                        binder_error!("failed to request window close: {error:?}",);
 
                         failed_close_requests.push(request);
                     }
@@ -633,22 +633,22 @@ impl View for PlatformRefreshView {
 
                 for notification in resized_notifications {
                     if let Err(error) = platform.notify_window_resized(notification) {
-                        eprintln!("failed to notify window resize: {error:?}",);
+                        binder_error!("failed to notify window resize: {error:?}",);
                     }
                 }
 
                 for notification in focus_notifications {
                     if let Err(error) = platform.notify_window_focus_changed(notification) {
-                        eprintln!("failed to notify window focus: {error:?}",);
+                        binder_error!("failed to notify window focus: {error:?}",);
                     }
                 }
 
                 if let Err(error) = platform.synchronize_applications(&active_processes) {
-                    eprintln!("failed to synchronize applications: {error:?}",);
+                    binder_error!("failed to synchronize applications: {error:?}",);
                 }
 
                 let system_bar_changed = platform.refresh().unwrap_or_else(|error| {
-                    eprintln!("failed to refresh platform: {error:?}",);
+                    binder_error!("failed to refresh platform: {error:?}",);
 
                     false
                 });
@@ -663,7 +663,7 @@ impl View for PlatformRefreshView {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => eprintln!("failed to refresh native windows: {error:?}"),
+                    Err(error) => binder_error!("failed to refresh native windows: {error:?}"),
                 }
 
                 if platform.take_content_changed() {
@@ -946,7 +946,7 @@ impl View for PlatformRefreshView {
 
             for (process_id, remote_window) in registrations {
                 if let Err(error) = platform.register_window(process_id, remote_window) {
-                    eprintln!("failed to register window: {error:?}",);
+                    binder_error!("failed to register window: {error:?}",);
 
                     failed_registrations.push(process_id);
                 }

@@ -58,7 +58,7 @@ pub(super) fn view(
         .item(MenuItem::with_interaction(language.text("Settings", "設定"), items.settings.clone()).on_select(move || {
             settings_menu_open.set(false);
             if let Err(error) = settings_platform.borrow().open_system_settings() {
-                eprintln!("failed to open system settings: {error:?}");
+                binder_error!("failed to open system settings: {error:?}");
             }
         }))
         .item(MenuItem::with_interaction(language.text("About", "このシステムについて"), items.about.clone()).on_select(move || {
@@ -83,7 +83,7 @@ pub(super) fn view(
                 .launch_internal_window(apps::ABOUT_ENTRY);
 
             if let Err(error) = result {
-                eprintln!("failed to launch About: {error:?}",);
+                binder_error!("failed to launch About: {error:?}",);
             }
         }))
         .group()
@@ -114,7 +114,7 @@ fn system_action_item(
         menu_open.set(false);
 
         if let Err(error) = platform.borrow().perform_system_action(action) {
-            eprintln!("failed to perform {action:?}: {error:?}",);
+            binder_error!("failed to perform {action:?}: {error:?}",);
         }
     })
 }

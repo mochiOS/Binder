@@ -109,7 +109,7 @@ impl<C: View> AppSwitcherLayer<C> {
         self.hovered.set(None);
         if let Some(entry) = entry {
             if let Err(error) = self.platform.borrow().activate_application(entry.process) {
-                eprintln!("failed to activate app {}: {error:?}", entry.app.bundle_id);
+                binder_error!("failed to activate app {}: {error:?}", entry.app.bundle_id);
             }
             self.windows.update(|desktop| {
                 desktop.activate_process(entry.process);

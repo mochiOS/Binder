@@ -374,7 +374,7 @@ impl<C: View> ControlCenterLayer<C> {
                             state.notifications.focus_enabled = settings.focus_enabled;
                         });
                     }
-                    Err(error) => eprintln!("failed to change Focus mode: {error:?}"),
+                    Err(error) => binder_error!("failed to change Focus mode: {error:?}"),
                 }
             }
             ItemAction::ShowBattery => self.detail.set(Some(ControlCenterDetail::Battery)),
@@ -398,7 +398,7 @@ impl<C: View> ControlCenterLayer<C> {
                     app.bundle_id == *bundle_id && status_items::background_card(app,item_id));
                 if let Some(app)=background {
                     if let Err(error) = self.platform.borrow_mut().refresh_card(&app,item_id) {
-                        eprintln!("Control Center refresh failed: {error:?}");
+                        binder_error!("Control Center refresh failed: {error:?}");
                     } else {
                         self.fast_poll_until.set(Some(Instant::now()+Duration::from_secs(5)));
                     }
@@ -418,7 +418,7 @@ impl<C: View> ControlCenterLayer<C> {
                     .borrow()
                     .perform_system_action(SystemAction::LockScreen)
                 {
-                    eprintln!("failed to lock session: {error:?}");
+                    binder_error!("failed to lock session: {error:?}");
                 }
             }
             ItemAction::OpenApplication(bundle_id) => self.open_application(bundle_id),
@@ -437,7 +437,7 @@ impl<C: View> ControlCenterLayer<C> {
                 self.system_bar
                     .update_if_changed(|state| state.volume = volume);
             }
-            Err(error) => eprintln!("failed to set output volume: {error:?}"),
+            Err(error) => binder_error!("failed to set output volume: {error:?}"),
         }
     }
 
@@ -449,7 +449,7 @@ impl<C: View> ControlCenterLayer<C> {
                 self.system_bar
                     .update_if_changed(|state| state.volume = volume);
             }
-            Err(error) => eprintln!("failed to set output mute: {error:?}"),
+            Err(error) => binder_error!("failed to set output mute: {error:?}"),
         }
     }
 
@@ -463,7 +463,7 @@ impl<C: View> ControlCenterLayer<C> {
             Err(error) => {
                 self.network_enabled
                     .set_if_changed(self.system_bar.get().network.enabled());
-                eprintln!("failed to change network state: {error:?}");
+                binder_error!("failed to change network state: {error:?}");
             }
         }
     }
@@ -827,7 +827,7 @@ impl<C: View> ControlCenterLayer<C> {
     fn open_application(&self, bundle_id: &str) {
         if let Some(process) = self.platform.borrow().process_id_for_bundle(bundle_id) {
             if let Err(error) = self.platform.borrow().activate_application(process) {
-                eprintln!("failed to activate {bundle_id}: {error:?}");
+                binder_error!("failed to activate {bundle_id}: {error:?}");
             }
             self.windows
                 .update(|windows| windows.activate_process(process));
@@ -839,14 +839,14 @@ impl<C: View> ControlCenterLayer<C> {
             .into_iter()
             .find(|app| app.bundle_id == bundle_id)
         else {
-            eprintln!("Control Center application is not installed: {bundle_id}");
+            binder_error!("Control Center application is not installed: {bundle_id}");
             return;
         };
         match self.platform.borrow_mut().launch_app(&app) {
             Ok(_) => self
                 .fast_poll_until
                 .set(Some(Instant::now() + Duration::from_secs(5))),
-            Err(error) => eprintln!("failed to launch {bundle_id}: {error:?}"),
+            Err(error) => binder_error!("failed to launch {bundle_id}: {error:?}"),
         }
     }
 
@@ -1898,7 +1898,7 @@ mod tests {
             hits.push(start.elapsed());
         }
         frames.sort();hits.sort();
-        eprintln!("256 saved positions, debug p95: display list {:?}, hit test {:?}",frames[60],hits[60]);
+        binder_error!("256 saved positions, debug p95: display list {:?}, hit test {:?}",frames[60],hits[60]);
     }
 
     #[test]

@@ -1,3 +1,19 @@
+// A desktop process may have no writable stderr. Logging must never
+// turn an application error into a shell-wide abort.
+fn report_error(message: std::fmt::Arguments<'_>) {
+    #[cfg(target_os = "mochios")]
+    let _ = mochi_user_platform::logger::write_status_fmt(format_args!("Binder.app: {message}\n"));
+    #[cfg(not(target_os = "mochios"))]
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "{message}");
+    }
+}
+
+macro_rules! binder_error {
+    ($($arg:tt)*) => { crate::report_error(format_args!($($arg)*)) };
+}
+
 mod apps;
 mod binder_preferences_file;
 mod control_center_preferences;
@@ -51,7 +67,7 @@ fn run_desktop() -> Result<(), ViewKitError> {
 fn run_process_role(role: &OsStr) {
     if role == OsStr::new(apps::ABOUT_ROLE) {
         if let Err(error) = platform::run_internal_process(apps::ABOUT_ENTRY) {
-            eprintln!("Binder About process failed: {error:?}",);
+            binder_error!("Binder About process failed: {error:?}",);
         }
 
         return;
@@ -59,13 +75,13 @@ fn run_process_role(role: &OsStr) {
 
     if role == OsStr::new(apps::TEST_ROLE) {
         if let Err(error) = platform::run_internal_process(apps::TEST_ENTRY) {
-            eprintln!("Binder Test process failed: {error:?}",);
+            binder_error!("Binder Test process failed: {error:?}",);
         }
 
         return;
     }
 
-    eprintln!("unknown Binder role: {:?}", role,);
+    binder_error!("unknown Binder role: {:?}", role,);
 }
 
 fn main() -> Result<(), ViewKitError> {
@@ -89,7 +105,7 @@ fn main() -> Result<(), ViewKitError> {
         }
         if let Some(mode) = text.and_then(|value| value.strip_prefix("--shell-mode=")) {
             if shell::ShellMode::parse(mode).is_none() {
-                eprintln!("invalid Binder shell mode: {mode}");
+                binder_error!("invalid Binder shell mode: {mode}");
                 return Ok(());
             }
             continue;
@@ -100,7 +116,7 @@ fn main() -> Result<(), ViewKitError> {
             role = Some(argument);
             continue;
         }
-        eprintln!("unexpected Binder argument: {:?}", argument);
+        binder_error!("unexpected Binder argument: {:?}", argument);
         return Ok(());
     }
 

@@ -101,7 +101,7 @@ pub(crate) fn application(apps: &[AppInfo]) -> Option<AppInfo> {
         Ok(Some(id)) => apps.iter().find(|app| app.bundle_id == id).cloned(),
         Ok(None) => None,
         Err(error) => {
-            eprintln!("Setup startup unavailable: {error}");
+            binder_error!("Setup startup unavailable: {error}");
             None
         }
     }

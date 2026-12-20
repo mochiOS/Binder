@@ -433,7 +433,7 @@ where
                 self.preferences.update(|prefs| {
                     if prefs.change_launcher(&app.bundle_id, action == MenuAction::MoveFirst)
                         && let Err(error) = prefs.save() {
-                        eprintln!("failed to save launcher pins: {error}");
+                        binder_error!("failed to save launcher pins: {error}");
                     }
                 });
                 self.reset_selection();
@@ -454,7 +454,7 @@ where
                 preferences.unpin(bundle_id)
             };
             if changed && let Err(error) = preferences.save() {
-                eprintln!("failed to save Dock preferences: {error}");
+                binder_error!("failed to save Dock preferences: {error}");
             }
         });
     }
@@ -1440,7 +1440,7 @@ pub(super) fn perform_activation(
     if running_process.is_some()
         && let Err(error) = platform.borrow().activate_application(process_id)
     {
-        eprintln!("failed to activate app {}: {error:?}", app.bundle_id);
+        binder_error!("failed to activate app {}: {error:?}", app.bundle_id);
     }
     windows.update(|desktop| {
         desktop.activate_process(process_id);

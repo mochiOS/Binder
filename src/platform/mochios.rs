@@ -343,7 +343,7 @@ impl MochiOsPlatform {
                     Ok(false) => {}
                     Err(error) => {
                         retained_linux.insert(instance);
-                        eprintln!(
+                        binder_error!(
                             "failed to query Linux application instance {instance}: {error:?}"
                         );
                     }
@@ -490,11 +490,11 @@ fn spawn_application(
         CAPABILITY_SERVICE_NAME.len() as u64,
     )
     .map_err(|error| {
-        eprintln!("failed to find capability.service: {error:?}");
+        binder_error!("failed to find capability.service: {error:?}");
         PlatformError::ProcessLaunchFailed
     })?;
     if endpoint == 0 {
-        eprintln!("failed to find capability.service: invalid endpoint");
+        binder_error!("failed to find capability.service: invalid endpoint");
         return Err(PlatformError::ProcessLaunchFailed);
     }
 
@@ -507,7 +507,7 @@ fn spawn_application(
         mochios_posix_client::SyscallEndpointTransport::new(posix_endpoint),
     );
     let scope = client.create_read_scope().map_err(|error| {
-        eprintln!("failed to capture application launch scope: {error:?}");
+        binder_error!("failed to capture application launch scope: {error:?}");
         PlatformError::ProcessLaunchFailed
     })?;
     let mut handles = mochi_user_platform::ipc::IpcObjectHandles::default();
@@ -526,7 +526,7 @@ fn spawn_application(
     );
     let _ = mochi_user_platform::handle::close(scope.handle);
     let message = message.map_err(|error| {
-        eprintln!("capability.service app launch request failed: {error:?}");
+        binder_error!("capability.service app launch request failed: {error:?}");
         PlatformError::ProcessLaunchFailed
     })?;
     let reply_len = (message & 0xffff_ffff) as usize;
@@ -534,7 +534,7 @@ fn spawn_application(
         for attachment in handles.handles.iter().take(handles.count as usize) {
             let _ = mochi_user_platform::handle::close(attachment.handle);
         }
-        eprintln!("capability.service returned a short app launch reply");
+        binder_error!("capability.service returned a short app launch reply");
         return Err(PlatformError::ProcessLaunchFailed);
     }
 
@@ -544,7 +544,7 @@ fn spawn_application(
             .map_err(|_| PlatformError::InvalidResponse)?,
     );
     if status != 0 {
-        eprintln!("capability.service rejected app launch: errno={status}");
+        binder_error!("capability.service rejected app launch: errno={status}");
         return Err(PlatformError::ProcessLaunchRejected { errno: status });
     }
     let pid = u64::from_le_bytes(
@@ -553,7 +553,7 @@ fn spawn_application(
             .map_err(|_| PlatformError::InvalidResponse)?,
     );
     if pid == 0 || pid > u32::MAX as u64 {
-        eprintln!("capability.service returned an invalid app pid");
+        binder_error!("capability.service returned an invalid app pid");
         return Err(PlatformError::InvalidResponse);
     }
 
@@ -899,12 +899,12 @@ impl DesktopPlatform for MochiOsPlatform {
             self.start_background();
             match status_reader::Reader::start("binder-workspace-status", workspace_status::read) {
                 Ok(reader) => self.workspace_status = Some(reader),
-                Err(error) => eprintln!("Binder workspace reader unavailable: {error}"),
+                Err(error) => binder_error!("Binder workspace reader unavailable: {error}"),
             }
             if self.network_status.is_none() {
                 match status_reader::Reader::start("binder-network-status", read_network_state) {
                     Ok(reader) => self.network_status = Some(reader),
-                    Err(error) => eprintln!("Binder network reader unavailable: {error}"),
+                    Err(error) => binder_error!("Binder network reader unavailable: {error}"),
                 }
             }
         }
@@ -1116,7 +1116,7 @@ impl DesktopPlatform for MochiOsPlatform {
             self.focus_feedback_enabled = read_focus_feedback_preference();
             match decoration::DecorationManager::connect() {
                 Ok(manager) => self.decoration_manager = Some(manager),
-                Err(error) => eprintln!("Binder decoration manager unavailable: {error}"),
+                Err(error) => binder_error!("Binder decoration manager unavailable: {error}"),
             }
         }
         #[cfg(target_os = "mochios")]
@@ -1124,7 +1124,7 @@ impl DesktopPlatform for MochiOsPlatform {
             self.context_menu_connect_attempted = true;
             match context_menu::ContextMenuManager::connect() {
                 Ok(manager) => self.context_menu_manager = Some(manager),
-                Err(error) => eprintln!("Binder context menu manager unavailable: {error}"),
+                Err(error) => binder_error!("Binder context menu manager unavailable: {error}"),
             }
         }
 

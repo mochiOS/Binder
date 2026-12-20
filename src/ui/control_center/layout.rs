@@ -141,7 +141,7 @@ impl<C: View> ControlCenterLayer<C> {
         prefs.grid = g;
         if let Err(error) = prefs.save() {
             *prefs = previous;
-            eprintln!("control center: {error}");
+            binder_error!("control center: {error}");
         } else {
             let mut state = self.interaction.borrow_mut();
             state.layout.tray_scroll = 0.;

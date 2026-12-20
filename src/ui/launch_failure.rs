@@ -108,7 +108,7 @@ pub(super) fn open(
     desktop: &mut DesktopWindows,
     states: &RefCell<HashMap<WindowId, LaunchFailureWindowState>>,
 ) {
-    eprintln!("failed to launch app {}: {error:?}", app.bundle_id);
+    binder_error!("failed to launch app {}: {error:?}", app.bundle_id);
     let state = LaunchFailureWindowState::new(app, error);
     let window_id = desktop.open_launch_failure(state.window_title());
     states.borrow_mut().insert(window_id, state);

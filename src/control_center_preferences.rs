@@ -70,7 +70,7 @@ impl ControlCenterPreferences {
             Ok(Some(text)) => Self::parse(&text),
             Ok(None) => Self::default(),
             Err(error) => {
-                eprintln!("Control Center preferences unavailable: {error}");
+                binder_error!("Control Center preferences unavailable: {error}");
                 Self {
                     loading: true,
                     ..Self::default()
