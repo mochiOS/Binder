@@ -158,6 +158,7 @@ impl<C: View> ControlCenterLayer<C> {
         let b = body(p);
         if editing {
             Text::caption(self.language().text("Restore defaults", "標準に戻す"))
+                .center_visible_ink(true)
                 .color(c.theme.colors.accent)
                 .paint(reset(p), c);
             let t = tray(p);
@@ -169,6 +170,7 @@ impl<C: View> ControlCenterLayer<C> {
                     self.language()
                         .text("All controls added", "すべて追加済みです"),
                 )
+                .center_visible_ink(true)
                 .paint(
                     Rect::new(
                         t.origin.x + 6.,
@@ -192,7 +194,7 @@ impl<C: View> ControlCenterLayer<C> {
                         c,
                     );
                 }
-                Text::caption(label).paint(
+                Text::caption(label).center_visible_ink(true).paint(
                     Rect::new(
                         t.origin.x + 6.,
                         t.origin.y + i as f32 * 44. - offset,
@@ -208,6 +210,7 @@ impl<C: View> ControlCenterLayer<C> {
                 self.language()
                     .text("Control Center", "コントロールセンター"),
             )
+            .center_visible_ink(true)
             .paint(
                 Rect::new(p.origin.x + 6., p.origin.y, p.size.width - 86., 34.),
                 c,
@@ -262,8 +265,10 @@ impl<C: View> ControlCenterLayer<C> {
                 if state.layout.selected.as_ref() == Some(id) {
                     Self::paint_focus_ring(r, CornerRadius::Medium, c);
                 }
-                Text::caption("−").paint(Rect::new(r.origin.x + 5., r.origin.y, 22., 22.), c);
-                Text::caption("◢").paint(
+                Text::caption("−")
+                    .center_visible_ink(true)
+                    .paint(Rect::new(r.origin.x + 5., r.origin.y, 22., 22.), c);
+                Text::caption("◢").center_visible_ink(true).paint(
                     Rect::new(
                         r.origin.x + r.size.width - 18.,
                         r.origin.y + r.size.height - 22.,

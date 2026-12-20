@@ -596,7 +596,7 @@ impl<C: View> ControlCenterLayer<C> {
         let scale = context.text_measurer.font_scale();
         let title_height = Self::network_title_height(typography, scale);
         self.paint_back(panel, context);
-        Text::styled(network, TextRole::TitleSmall)
+        Text::styled(network, TextRole::TitleSmall).center_visible_ink(true)
             .single_line(true)
             .weight(700)
             .alignment(TextAlignment::Center)
@@ -685,7 +685,7 @@ impl<C: View> ControlCenterLayer<C> {
     fn paint_battery_detail(&self, panel: Rect, context: &mut PaintContext<'_>) {
         self.paint_back(panel, context);
         let language = self.language();
-        Text::styled(language.text("Battery", "バッテリー"), TextRole::TitleSmall)
+        Text::styled(language.text("Battery", "バッテリー"), TextRole::TitleSmall).center_visible_ink(true)
             .alignment(TextAlignment::Center)
             .paint(
                 Rect::new(
@@ -698,7 +698,7 @@ impl<C: View> ControlCenterLayer<C> {
             );
         let battery = self.system_bar.get().battery;
         let (value, power) = battery.details(language);
-        Text::styled(value, TextRole::TitleSmall).paint(
+        Text::styled(value, TextRole::TitleSmall).center_visible_ink(true).paint(
             Rect::new(
                 panel.origin.x + PANEL_PADDING,
                 panel.origin.y + 66.0,
@@ -708,7 +708,7 @@ impl<C: View> ControlCenterLayer<C> {
             context,
         );
         if let Some(power) = power {
-            Text::caption(power)
+            Text::caption(power).center_visible_ink(true)
             .paint(
                 Rect::new(
                     panel.origin.x + PANEL_PADDING,
@@ -756,7 +756,7 @@ impl<C: View> ControlCenterLayer<C> {
             .map(|card| card.title.as_str())
             .unwrap_or(fallback_title);
         self.paint_back(panel, context);
-        Text::styled(title, TextRole::TitleSmall)
+        Text::styled(title, TextRole::TitleSmall).center_visible_ink(true)
             .weight(700)
             .alignment(TextAlignment::Center)
             .color(context.theme.shell.primary_text)
@@ -785,6 +785,7 @@ impl<C: View> ControlCenterLayer<C> {
                 );
             Text::styled(self.language().text("Loading card…", "カードを読み込み中…"), TextRole::Label)
                 .weight(650)
+                .center_visible_ink(true)
                 .alignment(TextAlignment::Center)
                 .color(context.theme.shell.primary_text)
                 .paint(
@@ -797,6 +798,7 @@ impl<C: View> ControlCenterLayer<C> {
                     context,
                 );
             Text::styled(self.language().text("Waiting for the application provider", "アプリからの応答を待っています"), TextRole::Caption)
+                .center_visible_ink(true)
                 .alignment(TextAlignment::Center)
                 .color(context.theme.shell.secondary_text)
                 .paint(
@@ -910,10 +912,10 @@ impl<C: View> ControlCenterLayer<C> {
         if wide{
             let x=bounds.origin.x+40.;
             let y=bounds.origin.y+bounds.size.height*0.5;
-            Text::caption(title).paint(Rect::new(x,y-if active.is_some(){22.}else{12.},bounds.size.width-46.,24.),context);
+            Text::caption(title).center_visible_ink(true).paint(Rect::new(x,y-if active.is_some(){22.}else{11.},bounds.size.width-46.,22.),context);
             if let Some(enabled)=active{
                 let state=if enabled{self.language().text("On","オン")}else{self.language().text("Off","オフ")};
-                Text::caption(state).color(context.theme.shell.secondary_text).paint(Rect::new(x,y,bounds.size.width-46.,22.),context);
+                Text::caption(state).center_visible_ink(true).color(context.theme.shell.secondary_text).paint(Rect::new(x,y,bounds.size.width-46.,22.),context);
             }
         }else{
             if active==Some(true){
@@ -921,7 +923,7 @@ impl<C: View> ControlCenterLayer<C> {
                     .paint(Rect::new(bounds.origin.x+bounds.size.width*0.5-6.,bounds.origin.y+bounds.size.height-10.,12.,3.),context);
             }
             if hovered||focused{
-                Text::caption(title).color(context.theme.shell.primary_text).alignment(TextAlignment::End)
+                Text::caption(title).center_visible_ink(true).color(context.theme.shell.primary_text).alignment(TextAlignment::End)
                     .paint(Rect::new(bounds.origin.x-TILE_LABEL_WIDTH-TILE_LABEL_GAP,bounds.origin.y+18.,TILE_LABEL_WIDTH,24.),context);
             }
         }
