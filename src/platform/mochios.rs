@@ -930,7 +930,7 @@ impl DesktopPlatform for MochiOsPlatform {
     fn set_network_enabled(&mut self, enabled: bool) -> Result<super::NetworkState, PlatformError> {
         #[cfg(target_os = "mochios")]
         {
-            mochi_user_platform::mboot_wifi::set_enabled(enabled)
+            super::NetworkState::request_enabled(enabled)
                 .map_err(|_| PlatformError::TransportFailure)?;
             if let Some(reader) = self.network_status.as_mut() {
                 reader.invalidate();
@@ -1405,26 +1405,7 @@ fn read_clock() -> Result<ClockState, PlatformError> {
 
 #[cfg(target_os = "mochios")]
 fn read_network_state() -> super::NetworkState {
-    use mochi_user_platform::mboot_wifi;
-
-    let Ok(status) = mboot_wifi::status() else {
-        return super::NetworkState::Unavailable;
-    };
-    if !status.available {
-        return super::NetworkState::Unavailable;
-    }
-    if !status.enabled {
-        return super::NetworkState::Disabled;
-    }
-    if !status.connected {
-        return super::NetworkState::Disconnected;
-    }
-    super::NetworkState::Connected {
-        network_name: (!status.ssid.is_empty()).then_some(status.ssid),
-        signal_strength: None,
-        interface: (!status.interface.is_empty()).then_some(status.interface),
-        address: (!status.address.is_empty()).then_some(status.address),
-    }
+    super::NetworkState::read()
 }
 
 fn clock_from_unix_seconds(seconds: i64) -> Result<ClockState, PlatformError> {

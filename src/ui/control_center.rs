@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use crate::control_center_preferences::{ControlCenterPreferences,Grid,Cell as Slot};
 mod layout;
+mod motion;
 use layout::*;
-use crate::platform::{AppInfo, DesktopPlatform, NetworkState, SystemAction, SystemBarState};
+use crate::platform::{AppInfo, DesktopPlatform, SystemAction, SystemBarState};
 use crate::window::DesktopWindows;
 use viewkit::{
     animation::VisibilityTransition,
@@ -105,6 +106,8 @@ pub(crate) struct ControlCenterInteraction {
     damage: Option<Rect>,
     touch: Option<(u64,Point,bool)>,
     hold: Option<(Point,Instant)>,
+    toggles: BTreeMap<String,VisibilityTransition>,
+    frames: motion::Frames,
     layout: LayoutState,
     hovered: Option<Hit>,
     pressed: Option<Hit>,
@@ -132,6 +135,8 @@ impl Default for ControlCenterInteraction {
             damage: None,
             touch: None,
             hold: None,
+            toggles: BTreeMap::new(),
+            frames: motion::Frames::default(),
             layout: LayoutState::default(),
             hovered: None,
             pressed: None,
@@ -242,7 +247,7 @@ impl<C: View> ControlCenterLayer<C> {
     }
 
     fn panel(&self,bounds:Rect,_visible:usize)->Rect{
-        if self.detail.get().is_some(){Self::panel_for_detail(bounds,0,true)}else{self.grid_panel(bounds)}
+        if self.detail.get().is_some(){Self::panel_for_detail(bounds,0,true)}else{self.interaction.borrow().frames.panel(self.grid_panel(bounds))}
     }
 
     fn panel_for_detail(bounds: Rect, visible: usize, detail: bool) -> Rect {
@@ -273,7 +278,8 @@ impl<C: View> ControlCenterLayer<C> {
         let interaction=state.borrow().edit_button.clone();
         Button::with_interaction_and_label(interaction,if editing {self.language().text("Done","完了")}else{self.language().text("Edit","編集")})
             .style(ButtonStyle::Ghost).shadow(ShadowStyle::None)
-            .on_click(move || {let mut state=state.borrow_mut();state.layout=LayoutState::default();state.layout.editing=!editing;})
+            .enabled(self.preferences.borrow().writable())
+        .on_click(move || {let mut state=state.borrow_mut();state.layout=LayoutState::default();state.layout.editing=!editing;})
     }
     fn back_rect(panel: Rect) -> Rect {
         Rect::new(panel.origin.x + 10.0, panel.origin.y + 10.0, 32.0, 30.0)
@@ -332,7 +338,7 @@ impl<C: View> ControlCenterLayer<C> {
         let body=body(panel);
         if !body.contains(position){return None;}
         for item in visible {
-            let r=self.slot_rect(panel,grid.0[&item.id]);
+            let r=self.shown_slot(panel,&item.id,grid.0[&item.id]);
             if r.contains(position){
                 if matches!(item.action,ItemAction::ShowNetwork) && position.x<r.origin.x+40.0_f32.min(r.size.width*0.67) {
                     return Some(Hit::NetworkToggle);
@@ -344,7 +350,7 @@ impl<C: View> ControlCenterLayer<C> {
     }
 
     fn open_customizer(&self) {
-        self.interaction.borrow_mut().layout.editing=true;
+        if self.preferences.borrow().writable(){self.interaction.borrow_mut().layout.editing=true;}
     }
 
     fn activate(&self, item: &Item) {
@@ -589,23 +595,7 @@ impl<C: View> ControlCenterLayer<C> {
                 context,
             );
 
-        let (status, network_name, interface, address) = match &state {
-            NetworkState::Unavailable => (language.text("Unavailable", "利用できません"), "—", "—", "—"),
-            NetworkState::Disabled => (language.text("Off", "オフ"), "—", "—", "—"),
-            NetworkState::Disconnected => (language.text("Not connected", "未接続"), "—", "—", "—"),
-            NetworkState::Connecting => (language.text("Connecting…", "接続中…"), "—", "—", "—"),
-            NetworkState::Connected {
-                network_name,
-                interface,
-                address,
-                ..
-            } => (
-                language.text("Connected", "接続済み"),
-                network_name.as_deref().unwrap_or_else(|| language.text("Connected network", "接続先のネットワーク")),
-                interface.as_deref().unwrap_or("—"),
-                address.as_deref().unwrap_or("—"),
-            ),
-        };
+        let (status, details) = state.details(language);
         let spacing = context.theme.spacing;
         let summary_top = Self::network_summary_top(panel, title_height);
         let toggle = Self::network_switch_rect(panel, title_height);
@@ -665,11 +655,6 @@ impl<C: View> ControlCenterLayer<C> {
         );
         switch.paint(toggle, context);
 
-        let details = [
-            (network, network_name),
-            (language.text("Interface", "インターフェース"), interface),
-            (language.text("IP address", "IP アドレス"), address),
-        ];
         for (index, (label, value)) in details.into_iter().enumerate() {
             let row = Rect::new(
                 summary.origin.x,
@@ -696,11 +681,7 @@ impl<C: View> ControlCenterLayer<C> {
                 context,
             );
         let battery = self.system_bar.get().battery;
-        let value = if battery.available {
-            format!("{}%", battery.percentage.min(100))
-        } else {
-            language.text("Battery information is unavailable.", "バッテリー情報を取得できません").into()
-        };
+        let (value, power) = battery.details(language);
         Text::styled(value, TextRole::TitleSmall).paint(
             Rect::new(
                 panel.origin.x + PANEL_PADDING,
@@ -710,12 +691,8 @@ impl<C: View> ControlCenterLayer<C> {
             ),
             context,
         );
-        if battery.available {
-            Text::caption(if battery.charging {
-                language.text("Charging", "充電中")
-            } else {
-                language.text("On battery power", "バッテリーで動作中")
-            })
+        if let Some(power) = power {
+            Text::caption(power)
             .paint(
                 Rect::new(
                     panel.origin.x + PANEL_PADDING,
@@ -899,11 +876,19 @@ impl<C: View> ControlCenterLayer<C> {
             ItemAction::ToggleInput=>Some(self.system_bar.get().japanese_input),
             _=>None,
         };
+        let mut tint=context.theme.colors.text_primary;
+        if let Some(enabled)=active{
+            let mut state=self.interaction.borrow_mut();
+            let transition=state.toggles.entry(item.id.clone()).or_default();
+            let (amount,next)=transition.sample(enabled,context.theme.motion.toggle,Instant::now());
+            tint=viewkit::animation::interpolate(tint,context.theme.colors.accent,amount);
+            if let Some(deadline)=next{context.request_redraw_in_at(bounds,deadline);}
+        }
         let wide=bounds.size.width>100.;
         let icon=if wide{Rect::new(bounds.origin.x,bounds.origin.y,40.,bounds.size.height)}else{bounds};
         Rectangle::new().color(RectangleColor::Custom(color)).radius(CornerRadius::Medium).paint(bounds,context);
         Icon::new(item.symbol).size(24.)
-            .color(if active==Some(true){context.theme.colors.accent}else{context.theme.colors.text_primary})
+            .color(tint)
             .accessibility_label(title).paint(icon,context);
         if focused{Self::paint_focus_ring(bounds,CornerRadius::Medium,context);}
         if wide{
@@ -976,25 +961,26 @@ impl<C: View> View for ControlCenterLayer<C> {
         }
         let hold=self.interaction.borrow().hold;
         if let Some((_,deadline))=hold{
-            if !open || self.detail.get().is_some(){
+            if !open || self.detail.get().is_some() || !self.preferences.borrow().writable(){
                 self.interaction.borrow_mut().hold=None;
-            }else if Instant::now()>=deadline{
+            }else if Instant::now()>=deadline && self.preferences.borrow().writable(){
                 let mut state=self.interaction.borrow_mut();
                 state.hold=None;
                 state.pressed=None;
                 state.layout.editing=true;
             }else{context.request_redraw_in_at(bounds,deadline);}
         }
+        self.sample_layout(bounds,context);
         let visible = self.ordered_items();
         let detail = if open {
             self.detail.get()
         } else {
             self.interaction.borrow().closing_detail.clone()
         };
-        let panel = if detail.is_some(){Self::panel_for_detail(bounds,0,true)}else{self.grid_panel(bounds)};
+        let panel = if detail.is_some(){Self::panel_for_detail(bounds,0,true)}else{self.interaction.borrow().frames.panel(self.grid_panel(bounds))};
         let margin = context.theme.surface.shadow_outset(&context.theme.shadows)
             .max(TILE_LABEL_WIDTH + TILE_LABEL_GAP) + 2.0;
-        let grid_panel = self.grid_panel(bounds);
+        let grid_panel = self.interaction.borrow().frames.panel(self.grid_panel(bounds));
         let detail_panel = Self::panel_for_detail(bounds, visible.len(), true);
         let scope_bounds = Self::surface_rect(grid_panel, false).union(Self::surface_rect(detail_panel, true));
         let current_damage = scope_bounds.expanded(margin);
@@ -1038,6 +1024,7 @@ impl<C: View> View for ControlCenterLayer<C> {
                 .map_or(current_damage, |previous| previous.union(current_damage));
             interaction.damage = (amount > 0.0 || next.is_some()).then_some(current_damage);
             if !open && next.is_none() {
+                interaction.frames = motion::Frames::default();
                 interaction.closing_detail = None;
                 interaction.navigation = DetailNavigation::default();
                 interaction.navigation_presented = None;

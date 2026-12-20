@@ -103,7 +103,10 @@ impl<C: View> ControlCenterLayer<C> {
         if !status_items::volume_registered() {
             return None;
         }
-        self.grid().0.get(VOLUME).map(|s| self.slot_rect(p, *s))
+        self.grid()
+            .0
+            .get(VOLUME)
+            .map(|s| self.shown_slot(p, VOLUME, *s))
     }
     fn choices(&self, g: &Grid) -> Vec<(String, String)> {
         let mut items = self
@@ -119,11 +122,34 @@ impl<C: View> ControlCenterLayer<C> {
     }
     fn commit_grid(&self, g: Option<Grid>) {
         let mut prefs = self.preferences.borrow_mut();
+        if !prefs.writable() {
+            return;
+        }
         let previous = prefs.clone();
+        if let Some(ref grid) = g {
+            for id in grid.0.keys() {
+                if prefs.is_hidden(id)
+                    && !previous
+                        .grid
+                        .as_ref()
+                        .is_some_and(|old| old.0.contains_key(id))
+                {
+                    prefs.set_hidden(id, false);
+                }
+            }
+        }
         prefs.grid = g;
         if let Err(error) = prefs.save() {
             *prefs = previous;
             eprintln!("control center: {error}");
+        } else {
+            let mut state = self.interaction.borrow_mut();
+            state.layout.tray_scroll = 0.;
+            let count = prefs.grid.as_ref().map_or_else(|| rows(defaults()), rows);
+            state.layout.scroll = state
+                .layout
+                .scroll
+                .min(count.saturating_sub(1) as f32 * metrics::CONTROL_PITCH);
         }
     }
     pub(super) fn paint_layout(&self, p: Rect, items: &[Item], c: &mut PaintContext<'_>) {
@@ -187,7 +213,7 @@ impl<C: View> ControlCenterLayer<C> {
             self.paint_volume(r, c);
         }
         for item in items {
-            let r = self.slot_rect(p, grid.0[&item.id]);
+            let r = self.shown_slot(p, &item.id, grid.0[&item.id]);
             if r.origin.y + r.size.height > b.origin.y && r.origin.y < b.origin.y + b.size.height {
                 self.paint_tile(item, r, c);
             }
@@ -207,9 +233,9 @@ impl<C: View> ControlCenterLayer<C> {
             }
             for (id, slot) in &grid.0 {
                 if state.layout.selected.as_ref() == Some(id) {
-                    Self::paint_focus_ring(self.slot_rect(p, *slot), CornerRadius::Medium, c);
+                    Self::paint_focus_ring(self.shown_slot(p, id, *slot), CornerRadius::Medium, c);
                 }
-                let r = self.slot_rect(p, *slot);
+                let r = self.shown_slot(p, id, *slot);
                 Text::caption("−").paint(Rect::new(r.origin.x + 5., r.origin.y, 22., 22.), c);
                 Text::caption("◢").paint(
                     Rect::new(
@@ -415,10 +441,10 @@ impl<C: View> ControlCenterLayer<C> {
                 } else if b.contains(*q) {
                     let target =
                         g.0.iter()
-                            .find(|(_, s)| self.slot_rect(p, **s).contains(*q))
+                            .find(|(id, s)| self.shown_slot(p, id, **s).contains(*q))
                             .map(|(id, s)| (id.clone(), *s));
                     if let Some((id, s)) = target {
-                        let r = self.slot_rect(p, s);
+                        let r = self.shown_slot(p, &id, s);
                         if q.x < r.origin.x + 24. && q.y < r.origin.y + 24. {
                             g.0.remove(&id);
                             self.commit_grid(Some(g));

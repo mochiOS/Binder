@@ -134,31 +134,7 @@ pub enum SystemAction {
     LogOut,
 }
 
-#[allow(unused)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NetworkState {
-    Unavailable,
-    Disabled,
-    Disconnected,
-    Connecting,
-
-    Connected {
-        network_name: Option<String>,
-        signal_strength: Option<u8>,
-        interface: Option<String>,
-        address: Option<String>,
-    },
-}
-
-impl NetworkState {
-    pub fn available(&self) -> bool {
-        !matches!(self, Self::Unavailable)
-    }
-
-    pub fn enabled(&self) -> bool {
-        !matches!(self, Self::Unavailable | Self::Disabled)
-    }
-}
+pub use appcore::control_center::{NetworkState, BatteryState};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppInfo {
@@ -216,11 +192,7 @@ impl AppInfo {
     }
 }
 
-impl Default for NetworkState {
-    fn default() -> Self {
-        Self::Unavailable
-    }
-}
+
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VolumeState {
@@ -237,13 +209,6 @@ impl Default for VolumeState {
             level: 70,
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BatteryState {
-    pub available: bool,
-    pub charging: bool,
-    pub percentage: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

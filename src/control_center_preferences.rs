@@ -1,6 +1,9 @@
+use crate::binder_preferences_file as storage;
 pub(crate) use appcore::StatusItemPlacement;
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
+const MAX_BYTES: usize = 256 * 1024;
+#[cfg(target_os = "mochios")]
+const FILE: &str = "control-center.conf";
 use std::io;
 
 #[cfg(target_os = "mochios")]
@@ -52,10 +55,28 @@ impl ControlCenterPreferences {
         }
     }
     pub(crate) fn load() -> Self {
-        fs::read_to_string(config_path())
-            .ok()
-            .map(|text| Self::parse(&text))
-            .unwrap_or_default()
+        #[cfg(target_os = "mochios")]
+        let text = appcore::ApplicationData::open()
+            .and_then(|data| data.read(FILE, MAX_BYTES))
+            .and_then(|value| match value {
+                Some(bytes) => String::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+                None => storage::read_path(&config_path(), MAX_BYTES),
+            });
+        #[cfg(not(target_os = "mochios"))]
+        let text = storage::read_path(&config_path(), MAX_BYTES);
+        match text {
+            Ok(Some(text)) => Self::parse(&text),
+            Ok(None) => Self::default(),
+            Err(error) => {
+                eprintln!("Control Center preferences unavailable: {error}");
+                Self {
+                    loading: true,
+                    ..Self::default()
+                }
+            }
+        }
     }
 
     pub(crate) fn ordered_ids<'a>(
@@ -159,17 +180,30 @@ impl ControlCenterPreferences {
         if self.loading {
             return Ok(());
         }
-        let default_path = config_path();
-        let path = self.storage_path.as_ref().unwrap_or(&default_path);
-        let Some(parent) = path.parent() else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid config path",
-            ));
-        };
-        fs::create_dir_all(parent)?;
-        fs::write(path, self.to_text())
+        let contents = self.to_text();
+        #[cfg(target_os = "mochios")]
+        {
+            storage::write(FILE, MAX_BYTES, &contents)
+        }
+        #[cfg(not(target_os = "mochios"))]
+        {
+            let default_path = config_path();
+            let path = self.storage_path.as_ref().unwrap_or(&default_path);
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            if contents.len() > MAX_BYTES {
+                return Err(io::ErrorKind::FileTooLarge.into());
+            }
+            std::fs::create_dir_all(parent)?;
+            let next = path.with_extension("conf.new");
+            std::fs::write(&next, contents)?;
+            std::fs::rename(next, path)
+        }
     }
+
+    pub(crate) fn writable(&self) -> bool {
+        !self.loading
+    }
+
     fn to_text(&self) -> String {
         let mut contents = String::new();
         contents.push_str(if self.always_show_status {
@@ -201,6 +235,12 @@ impl ControlCenterPreferences {
     fn parse(text: &str) -> Self {
         let mut preferences = Self::default();
         preferences.grid = Grid::parse(text);
+        // Preserve malformed or newer layouts until explicitly repaired.
+        preferences.loading = preferences.grid.is_none()
+            && text.lines().any(|line| {
+                let line = line.trim();
+                line.starts_with("grid=") || line.starts_with("cell=")
+            });
         let mut ordered = HashSet::new();
         for line in text.lines().map(str::trim) {
             if let Some(value) = line.strip_prefix("status-area=") {
@@ -294,7 +334,11 @@ impl Grid {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        if !text.lines().any(|s| s.trim() == "grid=1") {
+        let mut headers = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("grid="));
+        if headers.next() != Some("grid=1") || headers.next().is_some() {
             return None;
         }
         let mut grid = Self::default();
@@ -340,6 +384,21 @@ mod tests {
         assert!(g.move_to("a", 2, 2));
         assert!(g.resize("a", 2., 2., &[(1, 2)]));
         assert_eq!(g.0["a"].w, 1);
+    }
+
+    #[test]
+    fn invalid_layout_cannot_be_overwritten_by_an_unrelated_edit() {
+        for text in [
+            "grid=2",
+            "grid=1\ngrid=1",
+            "cell=a 0 0 1 1",
+            "grid=1\ncell=a 3 0 2 1",
+        ] {
+            let mut prefs = ControlCenterPreferences::parse(text);
+            assert!(!prefs.writable());
+            assert!(!prefs.set_hidden("builtin.input", true));
+        }
+        assert!(ControlCenterPreferences::parse("hidden=builtin.input").writable());
     }
 
     #[test]
