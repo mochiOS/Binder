@@ -1823,6 +1823,67 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_editor_crosses_missing_spans_and_adds_removed_item() {
+        use viewkit::{platform::KeyModifiers,typography::TextMeasurer};
+        let layer=layer();
+        let file=std::env::temp_dir().join(format!("binder-keyboard-{}.conf",std::process::id()));
+        let mut prefs=ControlCenterPreferences::with_test_storage(file.clone());
+        prefs.grid=Grid::parse("grid=1\ncell=builtin.input 0 0 1 1");
+        *layer.preferences.borrow_mut()=prefs;
+        layer.open_customizer();
+        let theme=Theme::current();
+        let mut measurer=TextMeasurer::new();
+        let mut context=EventContext::new(&theme,&theme.typography,&mut measurer);
+        let mut press=|key,shift|{
+            layer.handle_event(Rect::new(0.,0.,800.,600.),&ViewEvent::KeyPressed{
+                key,modifiers:KeyModifiers::from_bits(if shift{KeyModifiers::SHIFT}else{0})
+            },&mut context);
+        };
+        press(Key::Tab,false);
+        press(Key::ArrowRight,true);
+        press(Key::ArrowRight,true);
+        assert_eq!(layer.grid().0["builtin.input"].w,4);
+        press(Key::ArrowDown,false);
+        assert_eq!(layer.grid().0["builtin.input"].y,1);
+        press(Key::Delete,false);
+        assert!(layer.grid().0.is_empty());
+        press(Key::Enter,false);
+        assert!(layer.grid().0.contains_key("builtin.input"));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn full_grid_frame_and_pointer_cost(){
+        use viewkit::{draw_command::DisplayList,typography::TextMeasurer};
+        let layer=layer();
+        let mut grid=Grid::default();
+        for i in 0..256u16 {
+            let id=if i==0{"builtin.input".to_owned()}else{format!("app.org.example:slot-{i}")};
+            assert!(grid.place(&id,Slot{x:(i%4) as u8,y:(i/4) as u8,w:1,h:1}));
+        }
+        layer.preferences.borrow_mut().grid=Some(grid);
+        layer.open_customizer();
+        let bounds=Rect::new(0.,0.,1366.,768.);
+        let theme=Theme::LIGHT;
+        let mut list=DisplayList::new();
+        let mut text=TextMeasurer::new();
+        let mut frames=Vec::new();
+        let mut hits=Vec::new();
+        let origin=body(layer.grid_panel(bounds)).origin;
+        for _ in 0..64 {
+            list.clear();
+            let start=Instant::now();
+            layer.paint(bounds,&mut PaintContext::new(&mut list,&theme,&theme.typography,&mut text));
+            frames.push(start.elapsed());
+            let start=Instant::now();
+            assert!(matches!(layer.hit(bounds,Point::new(origin.x+25.,origin.y+25.)),Some(Hit::Item{..})));
+            hits.push(start.elapsed());
+        }
+        frames.sort();hits.sort();
+        eprintln!("256 saved positions, debug p95: display list {:?}, hit test {:?}",frames[60],hits[60]);
+    }
+
+    #[test]
     fn grid_keeps_holes_and_matches_hit_testing_after_scroll(){
         let layer=layer();
         let bounds=Rect::new(0.,0.,800.,340.);

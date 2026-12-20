@@ -202,6 +202,11 @@ impl<C: View> ControlCenterLayer<C> {
             for y in 0..(rows(&grid) + 2).clamp(5, 64) as u8 {
                 for x in 0..4 {
                     let r = self.slot_rect(p, Slot { x, y, w: 1, h: 1 });
+                    if r.origin.y + r.size.height <= b.origin.y
+                        || r.origin.y >= b.origin.y + b.size.height
+                    {
+                        continue;
+                    }
                     Rectangle::new()
                         .color(RectangleColor::Custom(c.theme.shell.control_hover))
                         .radius(CornerRadius::Medium)
@@ -232,10 +237,15 @@ impl<C: View> ControlCenterLayer<C> {
                 }
             }
             for (id, slot) in &grid.0 {
-                if state.layout.selected.as_ref() == Some(id) {
-                    Self::paint_focus_ring(self.shown_slot(p, id, *slot), CornerRadius::Medium, c);
-                }
                 let r = self.shown_slot(p, id, *slot);
+                if r.origin.y + r.size.height <= b.origin.y
+                    || r.origin.y >= b.origin.y + b.size.height
+                {
+                    continue;
+                }
+                if state.layout.selected.as_ref() == Some(id) {
+                    Self::paint_focus_ring(r, CornerRadius::Medium, c);
+                }
                 Text::caption("−").paint(Rect::new(r.origin.x + 5., r.origin.y, 22., 22.), c);
                 Text::caption("◢").paint(
                     Rect::new(
@@ -345,12 +355,16 @@ impl<C: View> ControlCenterLayer<C> {
                         } else {
                             &Slot::SIZES
                         };
-                        g.resize(
-                            id,
-                            f32::from(s.w) + dx as f32,
-                            f32::from(s.h) + dy as f32,
-                            sizes,
-                        )
+                        // A single arrow can cross a missing span, e.g. 2x1 -> 4x1.
+                        let next = sizes
+                            .iter()
+                            .copied()
+                            .filter(|&(w, h)| {
+                                (i16::from(w) - i16::from(s.w)) * i16::from(dx) > 0
+                                    || (i16::from(h) - i16::from(s.h)) * i16::from(dy) > 0
+                            })
+                            .min_by_key(|&(w, h)| w.abs_diff(s.w) + h.abs_diff(s.h));
+                        next.is_some_and(|(w, h)| g.place(id, Slot { w, h, ..s }))
                     } else {
                         g.move_to(
                             id,
