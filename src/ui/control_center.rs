@@ -334,7 +334,7 @@ impl<C: View> ControlCenterLayer<C> {
         for item in visible {
             let r=self.slot_rect(panel,grid.0[&item.id]);
             if r.contains(position){
-                if matches!(item.action,ItemAction::ShowNetwork) && position.x<r.origin.x+40. {
+                if matches!(item.action,ItemAction::ShowNetwork) && position.x<r.origin.x+40.0_f32.min(r.size.width*0.67) {
                     return Some(Hit::NetworkToggle);
                 }
                 return Some(Hit::Item{id:item.id});
@@ -859,18 +859,34 @@ impl<C: View> ControlCenterLayer<C> {
         let hit = Hit::Item {
             id: item.id.clone(),
         };
-        let hovered = self.interaction.borrow().hovered.as_ref() == Some(&hit);
+        let split = matches!(item.action,ItemAction::ShowNetwork);
+        let matches_hit = |candidate:&Option<Hit>| candidate.as_ref()==Some(&hit) ||
+            (split && *candidate==Some(Hit::NetworkToggle));
+        let hovered = matches_hit(&self.interaction.borrow().hovered);
         let title = item.title(self.language());
+        let mut detail_bounds=bounds;
+        if split {
+            let width=40.0_f32.min(bounds.size.width*0.67);
+            detail_bounds.origin.x+=width;
+            detail_bounds.size.width-=width;
+            let mut toggle=viewkit::accessibility::AccessibilityNode::new(
+                viewkit::accessibility::AccessibilityRole::Button,
+                Rect::new(bounds.origin.x,bounds.origin.y,width,bounds.size.height));
+            toggle.label=Some(self.language().text("Toggle Wi-Fi","Wi-Fiを切り替える").into());
+            toggle.focusable=true;
+            toggle.focused=self.interaction.borrow().focused==Some(Hit::NetworkToggle);
+            context.record_accessibility(toggle);
+        }
         let mut node = viewkit::accessibility::AccessibilityNode::new(
             viewkit::accessibility::AccessibilityRole::Button,
-            bounds,
+            detail_bounds,
         );
         node.label = Some(title.into());
         node.focusable = true;
         node.focused = self.interaction.borrow().focused.as_ref() == Some(&hit);
         context.record_accessibility(node);
-        let focused = self.interaction.borrow().focused.as_ref() == Some(&hit);
-        let pressed = self.interaction.borrow().pressed.as_ref() == Some(&hit);
+        let focused = matches_hit(&self.interaction.borrow().focused);
+        let pressed = matches_hit(&self.interaction.borrow().pressed);
         let color = if pressed {
             context.theme.shell.control_hover
         } else if hovered || focused {
@@ -916,7 +932,13 @@ impl<C: View> ControlCenterLayer<C> {
         detail: Option<ControlCenterDetail>,
         context: &mut PaintContext<'_>,
     ) {
-        Surface::floating()
+        let theme = context.theme;
+        let material = super::dock_material::DockMaterial::for_theme(theme);
+        Rectangle::new()
+            .color(RectangleColor::Custom(material.background.with_alpha(material.background.alpha.min(204))))
+            .radius(theme.surface.floating_radius)
+            .shadow(theme.surface.floating_shadow)
+            .border(BorderStyle::custom(material.border, theme.surface.floating_stroke_width))
             .paint(Self::surface_rect(panel, detail.is_some()), context);
         if let Some(detail) = detail {
             match detail {
@@ -1212,6 +1234,7 @@ impl<C: View> ControlCenterLayer<C> {
                 ViewEvent::KeyPressed {
                     key: Key::Escape, ..
                 } => {
+                    self.open.set(false);
                     self.detail.set(None);
                     self.interaction.borrow_mut().hovered = None;
                     context.request_redraw();
@@ -1306,7 +1329,10 @@ impl<C: View> ControlCenterLayer<C> {
                 ..
             } => {
                 let focused = self.interaction.borrow().focused.clone();
-                if let Some(Hit::Item { id }) = focused {
+                if focused==Some(Hit::NetworkToggle) {
+                    let net=self.system_bar.get().network;
+                    if net.available(){self.set_network_enabled(!net.enabled());}
+                } else if let Some(Hit::Item { id }) = focused {
                     if let Some(item) = visible.iter().find(|item| item.id == id) {
                         self.activate_grid_item(item);
                     }
@@ -1423,7 +1449,7 @@ mod tests {
                 assert!(surface.origin.x + surface.size.width <= bounds.size.width - metrics::CHROME_RIGHT);
                 let mut list=DisplayList::new();let mut text=TextMeasurer::new();
                 layer.paint_panel(panel,&[],detail,&mut PaintContext::new(&mut list,&theme,&theme.typography,&mut text));
-                assert!(list.commands().iter().any(|cmd| matches!(cmd,DrawCommand::FillRoundedRect {rect,color,radius} if *rect==surface && *color==theme.surface.floating_background && *radius==theme.radius.card)));
+                assert!(list.commands().iter().any(|cmd| matches!(cmd,DrawCommand::FillRoundedRect {rect,color,radius} if *rect==surface && *color==theme.shell.bar_background.with_alpha(theme.shell.bar_background.alpha.min(204)) && *radius==theme.radius.card)));
             }
         }
     }
