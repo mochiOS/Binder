@@ -126,6 +126,18 @@ pub(crate) fn catalog(apps: &[AppInfo]) -> Vec<Item> {
         cache.items.clone()
     })
 }
+pub(super) fn background_card(app: &AppInfo, id: &str) -> bool {
+    let Ok(text) = fs::read_to_string(app.root.join("manifest.toml")) else { return false; };
+    text.split("[[application.control_center_items]]").skip(1).take(MAX_APP_ITEMS).any(|section|{
+        let field = |key: &str| section.lines().take_while(|line|!line.trim_start().starts_with('[')).find_map(|line|{
+            let (k,v) = line.split_once('=')?;
+            if k.trim()!=key{return None;}
+            v.trim().strip_prefix('"')?.strip_suffix('"')
+        });
+        field("id")==Some(id) && field("action")==Some("show-card") && field("refresh")==Some("background")
+    })
+}
+
 pub(crate) fn read_app_items(app: &AppInfo) -> Vec<Item> {
     let Ok(text) = fs::read_to_string(app.root.join("manifest.toml")) else {
         return Vec::new();

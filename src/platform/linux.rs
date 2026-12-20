@@ -401,6 +401,10 @@ impl DesktopPlatform for LinuxPlatform {
         Err(PlatformError::UnsupportedOperation)
     }
 
+    fn refresh_card(&mut self, app: &AppInfo, item: &str) -> Result<(), PlatformError> {
+        self.preview.borrow_mut().refresh_card(app, item)
+    }
+
     fn control_center_cards(&self) -> Vec<super::ControlCenterCard> {
         self.preview.borrow().control_center_cards()
     }

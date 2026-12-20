@@ -108,7 +108,7 @@ struct Application {
     pending: VecDeque<u64>,
     windows: HashMap<RemoteWindowId, u64>,
     local_windows: HashSet<u64>,
-    cards: HashMap<String, crate::platform::ControlCenterCard>,
+    background: bool,
 }
 
 pub(super) struct PreviewDesktop {
@@ -116,6 +116,7 @@ pub(super) struct PreviewDesktop {
     listener: UnixListener,
     directory: PathBuf,
     children: HashMap<ProcessId, Application>,
+    cards: HashMap<(String,String), crate::platform::ControlCenterCard>,
     panel_requests: Vec<(ProcessId, Connection, Instant)>,
     panels: Vec<(ProcessId, ProcessId, Connection)>,
     pub creates: Vec<CreateWindowRequest>,
@@ -149,6 +150,7 @@ impl PreviewDesktop {
             listener,
             directory,
             children: HashMap::new(),
+            cards: HashMap::new(),
             panel_requests: Vec::new(),
             panels: Vec::new(),
             creates: Vec::new(),
@@ -170,18 +172,31 @@ impl PreviewDesktop {
     pub fn process_id(&self, bundle_id: &str) -> Option<ProcessId> {
         self.children
             .iter()
-            .find_map(|(pid, app)| (app.bundle_id == bundle_id).then_some(*pid))
+            .find_map(|(pid, app)| (!app.background && app.bundle_id == bundle_id).then_some(*pid))
     }
 
     pub fn bundle_ids(&self) -> Vec<String> {
         self.children
             .values()
+            .filter(|app| !app.background)
             .map(|app| app.bundle_id.clone())
             .collect()
     }
 
     pub fn contains(&self, pid: ProcessId) -> bool {
         self.children.contains_key(&pid)
+    }
+
+    pub fn refresh_card(&mut self, app: &AppInfo, item: &str) -> Result<(), PlatformError> {
+        if !crate::ui::control_center::declares_item(app, item) {
+            return Err(PlatformError::PermissionDenied);
+        }
+        if self.children.values().any(|child|child.background && child.bundle_id == app.bundle_id) {
+            return Err(PlatformError::AppLaunchBusy);
+        }
+        let pid = self.spawn(app, &[format!("--control-center-card={item}")], None)?;
+        self.children.get_mut(&pid).ok_or(PlatformError::ProcessLaunchFailed)?.background = true;
+        Ok(())
     }
 
     pub fn launch(&mut self, app: &AppInfo) -> Result<ProcessId, PlatformError> {
@@ -242,17 +257,14 @@ impl PreviewDesktop {
                 pending: VecDeque::new(),
                 windows: HashMap::new(),
                 local_windows: HashSet::new(),
-                cards: HashMap::new(),
+                background: false,
             },
         );
         Ok(pid)
     }
 
     pub fn control_center_cards(&self) -> Vec<crate::platform::ControlCenterCard> {
-        self.children
-            .values()
-            .flat_map(|app| app.cards.values().cloned())
-            .collect()
+        self.cards.values().cloned().collect()
     }
 
     pub fn register(
@@ -481,8 +493,8 @@ impl PreviewDesktop {
                                             )
                                     }) =>
                                 {
-                                    app.cards.insert(
-                                        item_id.clone(),
+                                    self.cards.insert(
+                                        (bundle_id.clone(), item_id.clone()),
                                         crate::platform::ControlCenterCard {
                                             bundle_id,
                                             item_id,
@@ -664,7 +676,8 @@ impl PreviewDesktop {
                     Err(_) => exited.push(pid),
                 }
             }
-            if app.child.try_wait()?.is_some()
+            if (app.background && app.started.elapsed() > Duration::from_secs(10))
+                || app.child.try_wait()?.is_some()
                 || (app.connection.is_none() && app.started.elapsed() > Duration::from_secs(10))
             {
                 exited.push(pid);
@@ -973,6 +986,34 @@ mod document_open_tests {
     }
 
     #[test]
+    #[ignore = "requires a standard preview catalogue with test.app"]
+    fn background_card_survives_real_provider_exit_and_restart() {
+        let mut desktop = PreviewDesktop::new().unwrap();
+        let app = super::super::read_apps().into_iter()
+            .find(|app| app.bundle_id == "pkg.test.testapp").unwrap();
+        assert!(desktop.refresh_card(&app, "undeclared").is_err());
+        for _ in 0..2 {
+            desktop.refresh_card(&app, "example-1").unwrap();
+            assert!(desktop.process_id(&app.bundle_id).is_none());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline && !desktop.children.is_empty() {
+                desktop.poll().unwrap();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(desktop.children.is_empty());
+            assert!(desktop.creates.is_empty());
+            assert!(desktop.activations.is_empty());
+            let cards = desktop.control_center_cards();
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].bundle_id, app.bundle_id);
+            assert_eq!(cards[0].item_id, "example-1");
+            assert_eq!(cards[0].rows[1].value, "AppCore");
+            assert!(desktop.dirty);
+            desktop.dirty = false;
+        }
+    }
+
+    #[test]
     #[ignore = "subprocess fixture for the document-open transport test"]
     fn document_request_child() {
         let socket = std::env::var_os(SOCKET_ENV).unwrap();
@@ -1013,7 +1054,7 @@ mod document_open_tests {
                 pending: VecDeque::new(),
                 windows: HashMap::new(),
                 local_windows: HashSet::new(),
-                cards: HashMap::new(),
+                background: false,
             },
         );
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -1063,7 +1104,7 @@ mod decoration_admission_tests {
                 pending: VecDeque::new(),
                 windows: HashMap::from([(RemoteWindowId(7), 1)]),
                 local_windows: HashSet::from([1]),
-                cards: HashMap::new(),
+                background: false,
             },
         );
         (desktop, pid, Connection::new(client).unwrap())

@@ -387,7 +387,15 @@ impl<C: View> ControlCenterLayer<C> {
                     .control_center_cards()
                     .into_iter()
                     .any(|card| card.bundle_id == *bundle_id && card.item_id == *item_id);
-                if !registered {
+                let background = self.apps.get().into_iter().find(|app|
+                    app.bundle_id == *bundle_id && status_items::background_card(app,item_id));
+                if let Some(app)=background {
+                    if let Err(error) = self.platform.borrow_mut().refresh_card(&app,item_id) {
+                        eprintln!("Control Center refresh failed: {error:?}");
+                    } else {
+                        self.fast_poll_until.set(Some(Instant::now()+Duration::from_secs(5)));
+                    }
+                } else if !registered {
                     self.open_application(bundle_id);
                 }
                 self.detail.set(Some(ControlCenterDetail::Application {

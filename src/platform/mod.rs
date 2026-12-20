@@ -416,6 +416,11 @@ pub trait DesktopPlatform {
         Vec::new()
     }
 
+    fn refresh_card(&mut self, app: &AppInfo, item: &str) -> Result<(), PlatformError> {
+        appcore::ControlCenterItem::register(app.bundle_id.clone(), item.to_owned())
+            .refresh().map_err(|_| PlatformError::ServiceUnavailable)
+    }
+
     fn control_center_cards(&self) -> Vec<ControlCenterCard> {
         Vec::new()
     }
