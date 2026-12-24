@@ -123,30 +123,11 @@ impl View for WindowDecoration {
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         let caption = context.theme.window_caption_style(self.active, self.controls_only);
         let surface = self.background.unwrap_or(caption.background);
-        Rectangle::new()
-            .color(RectangleColor::Custom(surface))
-            .radius(CornerRadius::None)
-            .paint(bounds, context);
-
-        if self.separator && let Some(separator) = caption.separator {
-            let border_bounds = Rect::new(
-                bounds.origin.x,
-                bounds.origin.y + bounds.size.height - 1.0,
-                bounds.size.width,
-                1.0,
-            );
-            Rectangle::new()
-                .color(RectangleColor::Custom(separator))
-                .paint(border_bounds, context);
-        }
-
+        viewkit::components::paint_caption_background(
+            bounds, surface, caption.separator.filter(|_| self.separator), context,
+        );
         if !self.controls_only {
-            let title_role = caption.title_role;
-            let title = Text::styled(self.title.clone(), title_role)
-                .weight(context.typography.style(title_role).weight.0)
-                .center_visible_ink(true)
-                .single_line(caption.single_line)
-                .color(caption.foreground);
+            let title = viewkit::components::caption_text(&self.title, self.active, context);
             let measured = title.measure(
                 Constraints::loose(Size::new(f32::INFINITY, TITLE_BAR_HEIGHT)),
                 &mut MeasureContext {
