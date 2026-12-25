@@ -3,8 +3,8 @@ use viewkit::prelude::{Point, Rect, Size};
 
 const FILE: &str = "tablet-flick-placement-v1";
 const MAX_BYTES: usize = 128;
-const MIN_SCALE: f32 = 0.75;
-const MAX_SCALE: f32 = 1.6;
+use viewkit::theme::desktop_metrics::keyboard_zoom::MIN_SCALE;
+use viewkit::theme::desktop_metrics::keyboard_zoom::MAX_SCALE;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Placement {

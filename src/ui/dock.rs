@@ -936,7 +936,7 @@ where
             if library && (active || self.app_library_open.get()) {
                 let alpha = if pressed == Some(index) { 40 } else { 22 };
                 Rectangle::new()
-                    .color(RectangleColor::Custom(Color::rgb(0, 0, 0).with_alpha(alpha)))
+                    .color(RectangleColor::Custom(Color::BLACK.with_alpha(alpha)))
                     .radius(super::app_icon::radius(icon))
                     .paint(icon, context);
             }

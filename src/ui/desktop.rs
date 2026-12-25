@@ -26,8 +26,8 @@ use viewkit::{
 
 const PLATFORM_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const LAUNCH_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
-const SYSTEM_OVERLAY_DAMAGE_HEIGHT: f32 = 400.0;
-const DOCK_DAMAGE_HEIGHT: f32 = 150.0;
+use viewkit::theme::desktop_metrics::damage::SYSTEM_OVERLAY_DAMAGE_HEIGHT;
+use viewkit::theme::desktop_metrics::damage::DOCK_DAMAGE_HEIGHT;
 
 pub(crate) fn view(
     system_bar: State<SystemBarState>,

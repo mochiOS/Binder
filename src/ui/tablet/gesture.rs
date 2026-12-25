@@ -5,7 +5,8 @@ use std::{
 };
 use viewkit::geometry::Point;
 
-pub(super) const SLOP: f32 = 10.0;
+use viewkit::theme::desktop_metrics::touch;
+pub(super) use touch::SLOP;
 const LONG_PRESS: Duration = Duration::from_millis(450);
 const SWITCHER_HOLD: Duration = Duration::from_millis(260);
 
@@ -228,7 +229,7 @@ impl Gestures {
         }
         if contact.origin == Origin::Edge
             && contact.kind == Kind::Vertical
-            && contact.last.y < contact.start.y - 48.0
+            && contact.last.y < contact.start.y - touch::SWITCHER_DISTANCE
             && now.saturating_duration_since(contact.held_since) >= SWITCHER_HOLD
         {
             contact.kind = Kind::Held;
@@ -260,7 +261,7 @@ impl Gestures {
         // Input timing, rather than paint cadence, decides a completed hold.
         if contact.origin == Origin::Edge
             && contact.kind == Kind::Vertical
-            && dy < -48.0
+            && dy < -touch::SWITCHER_DISTANCE
             && now.saturating_duration_since(contact.held_since) >= SWITCHER_HOLD
         {
             return Some(Action::Switcher);
@@ -270,14 +271,14 @@ impl Gestures {
             Kind::Pending if contact.origin == Origin::Edge => Some(Action::EdgeTap(point)),
             Kind::Pending => Some(Action::Tap(point)),
             Kind::Drag(item) => Some(Action::Drop(item, point)),
-            Kind::Horizontal if contact.origin == Origin::Edge && dx.abs() >= 36.0 => {
+            Kind::Horizontal if contact.origin == Origin::Edge && dx.abs() >= touch::QUICK_SWITCH_DISTANCE => {
                 Some(Action::QuickSwitch(if dx < 0.0 { 1 } else { -1 }))
             }
             Kind::Vertical if contact.origin == Origin::Edge => {
                 // Respect a reversal and a short deliberate upward flick. A
                 // distance threshold alone closes apps even while pulling back.
                 let projected = dy + contact.velocity.y * 0.18;
-                let home = dy < -SLOP && projected < -72.0 && contact.velocity.y < 120.0;
+                let home = dy < -SLOP && projected < -touch::HOME_DISTANCE && contact.velocity.y < 120.0;
                 Some(Action::FinishNavigation {
                     delta: dy,
                     velocity: contact.velocity.y,

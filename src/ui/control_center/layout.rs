@@ -2,7 +2,7 @@ use super::*;
 use viewkit::draw_command::DrawCommand;
 pub(super) use viewkit::theme::desktop_metrics::control_center::HEADER;
 const WIDTH: f32 = 4. * metrics::CONTROL_PITCH - metrics::CONTROL_GAP;
-use viewkit::theme::desktop_metrics::control_center::TRAY;
+use viewkit::theme::desktop_metrics::control_center::{TRAY, TRAY_FOCUS_INSET, TRAY_ROW_HEIGHT};
 use super::status_items::VOLUME;
 
 #[derive(Default)]
@@ -176,7 +176,7 @@ impl<C: View> ControlCenterLayer<C> {
                         t.origin.x + 6.,
                         t.origin.y,
                         (t.size.width - 12.).max(0.),
-                        44.,
+                        TRAY_ROW_HEIGHT,
                     ),
                     c,
                 );
@@ -186,9 +186,9 @@ impl<C: View> ControlCenterLayer<C> {
                     Self::paint_focus_ring(
                         Rect::new(
                             t.origin.x + 4.,
-                            t.origin.y + i as f32 * 44. - offset + 3.,
+                            t.origin.y + i as f32 * TRAY_ROW_HEIGHT - offset + TRAY_FOCUS_INSET,
                             (t.size.width - 8.).max(0.),
-                            38.,
+                            TRAY_ROW_HEIGHT - 2. * TRAY_FOCUS_INSET,
                         ),
                         CornerRadius::Full,
                         c,
@@ -197,9 +197,9 @@ impl<C: View> ControlCenterLayer<C> {
                 Text::caption(label).center_visible_ink(true).paint(
                     Rect::new(
                         t.origin.x + 6.,
-                        t.origin.y + i as f32 * 44. - offset,
+                        t.origin.y + i as f32 * TRAY_ROW_HEIGHT - offset,
                         (t.size.width - 12.).max(0.),
-                        44.,
+                        TRAY_ROW_HEIGHT,
                     ),
                     c,
                 );
@@ -350,12 +350,12 @@ impl<C: View> ControlCenterLayer<C> {
                     .min(top)
                     .max(bottom - body(p).size.height);
             } else {
-                let top = (next - g.0.len()) as f32 * 44.;
+                let top = (next - g.0.len()) as f32 * TRAY_ROW_HEIGHT;
                 state.layout.tray_scroll = state
                     .layout
                     .tray_scroll
                     .min(top)
-                    .max(top + 44. - tray(p).size.height);
+                    .max(top + TRAY_ROW_HEIGHT - tray(p).size.height);
             }
             return;
         }
@@ -436,7 +436,7 @@ impl<C: View> ControlCenterLayer<C> {
             let l = &mut state.layout;
             if editing && t.contains(*position) {
                 l.tray_scroll = (l.tray_scroll - delta_y)
-                    .clamp(0., (choices.len() as f32 * 44. - t.size.height).max(0.));
+                    .clamp(0., (choices.len() as f32 * TRAY_ROW_HEIGHT - t.size.height).max(0.));
             } else {
                 let n = if editing {
                     (rows(&g) + 2).clamp(5, 64)
@@ -469,7 +469,7 @@ impl<C: View> ControlCenterLayer<C> {
                     self.interaction.borrow_mut().layout.scroll = 0.;
                 } else if t.contains(*q) {
                     let i = ((q.y - t.origin.y + self.interaction.borrow().layout.tray_scroll)
-                        / 44.) as usize;
+                        / TRAY_ROW_HEIGHT) as usize;
                     if let Some((id, _)) = self.choices(&g).get(i) {
                         self.interaction.borrow_mut().layout.drag = Some((id.clone(), false, *q));
                     }
