@@ -10,8 +10,7 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
-const MENU_MINIMUM_WIDTH: f32 = 220.0;
-const MENU_REDRAW_MARGIN: f32 = 16.0;
+use viewkit::theme::desktop_metrics::MENU_REDRAW_MARGIN;
 
 #[derive(Default)]
 pub(crate) struct ContextMenuInteraction {
@@ -95,7 +94,7 @@ where
         context: &mut MeasureContext<'_>,
     ) -> Rect {
         let maximum_width = bounds.size.width.min(context.theme.layout.navigation_sidebar_width * 2.0);
-        let minimum_width = MENU_MINIMUM_WIDTH.min(maximum_width);
+        let minimum_width = context.theme.context_menu_min_width().min(maximum_width);
         let size = menu.measure(
             Constraints::new(Size::new(minimum_width, 0.0), Size::new(maximum_width, bounds.size.height)),
             context,

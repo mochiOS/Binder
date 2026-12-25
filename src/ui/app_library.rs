@@ -1,3 +1,4 @@
+use viewkit::theme::desktop_metrics::app_library::{OPEN_SLIDE, PANEL_WIDTH, PANEL_HEIGHT, PANEL_PADDING, APP_LIST_WIDTH, APP_ROW_HEIGHT, APP_ROW_ICON_SIZE, PINNED_ITEM_HEIGHT, PINNED_ICON_SIZE, HEADER_HEIGHT, MENU_WIDTH, MENU_HEIGHT, SECTION_HEIGHT};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,7 +18,6 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
-const OPEN_SLIDE: f32 = 32.0;
 const OPEN_DURATION: Duration = Duration::from_millis(180);
 
 fn opening_offset(elapsed: Duration, duration: Duration) -> f32 {
@@ -26,23 +26,11 @@ fn opening_offset(elapsed: Duration, duration: Duration) -> f32 {
     OPEN_SLIDE * remaining.powi(3)
 }
 
-const PANEL_WIDTH: f32 = 760.0;
-const PANEL_HEIGHT: f32 = 540.0;
-const PANEL_PADDING: f32 = 16.0;
 
-const APP_LIST_WIDTH: f32 = 240.0;
-const APP_ROW_HEIGHT: f32 = 40.0;
-const APP_ROW_ICON_SIZE: f32 = 24.0;
 
 const PINNED_COLUMNS: usize = 3;
-const PINNED_ITEM_HEIGHT: f32 = 96.0;
-const PINNED_ICON_SIZE: f32 = 40.0;
 
-const HEADER_HEIGHT: f32 = 64.0;
 
-const MENU_WIDTH: f32 = 230.0;
-const MENU_HEIGHT: f32 = 144.0;
-const SECTION_HEIGHT: f32 = 32.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {

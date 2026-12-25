@@ -1,6 +1,7 @@
 //! Application icon presentation owned by the desktop, using ViewKit's
 //! continuous-corner image clipping rather than a separate mask implementation.
 
+use viewkit::theme::desktop_metrics::app_icon::{RADIUS_RATIO};
 use std::sync::OnceLock;
 use std::{
     cell::RefCell,
@@ -144,7 +145,6 @@ pub(super) fn paint_fallback_icon(bounds: Rect, context: &mut PaintContext<'_>) 
         .paint(bounds, context);
 }
 
-const RADIUS_RATIO: f32 = 0.30;
 
 /// アイコンの表示サイズに比例する連続角丸の半径を返す。
 pub(super) fn radius(bounds: Rect) -> CornerRadius {

@@ -1,3 +1,4 @@
+use viewkit::theme::desktop_metrics::notification_center::{PANEL_WIDTH, PANEL_TOP, PANEL_MARGIN, PANEL_PADDING, HEADER_HEIGHT, ROW_HEIGHT};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -14,16 +15,6 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
-const PANEL_WIDTH: f32 = 390.0;
-const PANEL_TOP: f32 = 47.0;
-const PANEL_MARGIN: f32 = 14.0;
-const PANEL_PADDING: f32 = 16.0;
-const HEADER_HEIGHT: f32 = 42.0;
-const ROW_HEIGHT: f32 = 102.0;
-const BANNER_WIDTH: f32 = 370.0;
-const BANNER_HEIGHT: f32 = 92.0;
-const BANNER_MARGIN: f32 = 14.0;
-const BANNER_TOP: f32 = 50.0;
 const BANNER_ENTER_DURATION: Duration = Duration::from_millis(360);
 const BANNER_VISIBLE_DURATION: Duration = Duration::from_secs(5);
 const BANNER_EXIT_DURATION: Duration = Duration::from_millis(240);
@@ -229,12 +220,13 @@ impl<C: View> NotificationCenterLayer<C> {
 
     fn banner_damage(bounds: Rect) -> Rect {
         let extent = Self::floating_extent();
+        let target = Self::banner_target_rect(bounds);
+        let left = (target.origin.x - extent).max(bounds.origin.x);
         Rect::new(
-            (bounds.origin.x + bounds.size.width - BANNER_WIDTH - BANNER_MARGIN - extent)
-                .max(bounds.origin.x),
+            left,
             bounds.origin.y,
-            (BANNER_WIDTH + BANNER_MARGIN + extent).min(bounds.size.width),
-            BANNER_TOP + BANNER_HEIGHT + extent,
+            bounds.origin.x + bounds.size.width - left,
+            target.origin.y - bounds.origin.y + target.size.height + extent,
         )
     }
 
@@ -244,11 +236,14 @@ impl<C: View> NotificationCenterLayer<C> {
     }
 
     fn banner_target_rect(bounds: Rect) -> Rect {
+        let metrics = Theme::current().banner_metrics();
+        let margin = metrics.margin.min(bounds.size.width * 0.5);
+        let width = metrics.width.min(bounds.size.width - margin * 2.0);
         Rect::new(
-            bounds.origin.x + (bounds.size.width - BANNER_WIDTH - BANNER_MARGIN).max(BANNER_MARGIN),
-            bounds.origin.y + BANNER_TOP,
-            BANNER_WIDTH.min(bounds.size.width - BANNER_MARGIN * 2.0),
-            BANNER_HEIGHT,
+            bounds.origin.x + bounds.size.width - width - margin,
+            bounds.origin.y + super::desktop_metrics::SYSTEM_HEIGHT + metrics.margin,
+            width,
+            metrics.height,
         )
     }
 
@@ -258,7 +253,7 @@ impl<C: View> NotificationCenterLayer<C> {
         now: Instant,
     ) -> (Rect, Option<Instant>) {
         let target = Self::banner_target_rect(bounds);
-        let hidden_y = bounds.origin.y - target.size.height - BANNER_MARGIN;
+        let hidden_y = bounds.origin.y - target.size.height - Theme::current().banner_metrics().margin;
         let animation = if let Some(started_at) = banner.dismiss_started_at {
             Animation::new(started_at, BANNER_EXIT_DURATION).easing(Easing::EaseInOutCubic)
         } else {
@@ -569,7 +564,7 @@ impl<C: View> NotificationCenterLayer<C> {
                                     SymbolName::ChevronRight
                                 })
                                 .color(if self.is_tablet() { Color::WHITE } else { Theme::current().shell.secondary_text })
-                                .size(14.0),
+                                .size(Theme::current().layout.compact_icon_size),
                             )
                             .child(Text::label(label).color(if self.is_tablet() { Color::WHITE }
                                 else { Theme::current().shell.primary_text }).layout().flex_grow(1.0)),
@@ -870,9 +865,17 @@ impl<C: View> NotificationCenterLayer<C> {
         }
 
         let theme = Theme::current();
-        Surface::floating().paint(card, context);
+        let metrics = theme.banner_metrics();
+        Surface::floating().radius(metrics.radius).paint(card, context);
 
-        let icon_bounds = Rect::new(card.origin.x + 14.0, card.origin.y + 14.0, 44.0, 44.0);
+        let icon_bounds = Rect::new(
+            card.origin.x + metrics.padding,
+            card.origin.y + metrics.padding,
+            metrics.icon,
+            metrics.icon,
+        );
+        let text_x = icon_bounds.origin.x + metrics.icon + theme.spacing.medium;
+        let text_width = (card.origin.x + card.size.width - metrics.padding - text_x).max(0.0);
         let app = self.app(notification, apps);
         let painted_icon = app
             .and_then(|application| application.icon.as_deref())
@@ -893,9 +896,9 @@ impl<C: View> NotificationCenterLayer<C> {
             .color(theme.shell.secondary_text)
             .paint(
                 Rect::new(
-                    card.origin.x + 70.0,
+                    text_x,
                     card.origin.y + 10.0,
-                    card.size.width - 86.0,
+                    text_width,
                     19.0,
                 ),
                 context,
@@ -905,9 +908,9 @@ impl<C: View> NotificationCenterLayer<C> {
             .color(theme.shell.primary_text)
             .paint(
                 Rect::new(
-                    card.origin.x + 70.0,
+                    text_x,
                     card.origin.y + 30.0,
-                    card.size.width - 86.0,
+                    text_width,
                     22.0,
                 ),
                 context,
@@ -916,9 +919,9 @@ impl<C: View> NotificationCenterLayer<C> {
             .color(theme.shell.secondary_text)
             .paint(
                 Rect::new(
-                    card.origin.x + 70.0,
+                    text_x,
                     card.origin.y + 54.0,
-                    card.size.width - 86.0,
+                    text_width,
                     30.0,
                 ),
                 context,
@@ -1398,7 +1401,7 @@ mod tests {
             started_at + BANNER_ENTER_DURATION,
         );
         assert!(hidden.origin.y < bounds.origin.y);
-        assert_eq!(visible.origin.y, bounds.origin.y + BANNER_TOP);
+        assert_eq!(visible.origin.y, bounds.origin.y + viewkit::theme::desktop_metrics::SYSTEM_HEIGHT + Theme::current().banner_metrics().margin);
 
         let dismiss_started_at = started_at + BANNER_ENTER_DURATION;
         banner.dismiss_started_at = Some(dismiss_started_at);

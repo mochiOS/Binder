@@ -1,3 +1,4 @@
+use viewkit::theme::desktop_metrics::window_layer::{RESIZE_HANDLE_OUTER_SIZE, RESIZE_HANDLE_INNER_SIZE, RESIZE_CORNER_LENGTH, MINIMUM_WINDOW_WIDTH, MINIMUM_WINDOW_HEIGHT};
 use crate::control_center_preferences::ControlCenterPreferences;
 use crate::desktop::{ResizeEdge, WindowResize};
 use crate::platform::AppInfo;
@@ -16,12 +17,7 @@ use viewkit::{
 use super::{test::TestWindowState, window, window_decoration};
 
 const DESKTOP_TOP_INSET: f32 = super::desktop_metrics::SYSTEM_HEIGHT;
-const RESIZE_HANDLE_OUTER_SIZE: f32 = 10.0;
-const RESIZE_HANDLE_INNER_SIZE: f32 = 5.0;
-const RESIZE_CORNER_LENGTH: f32 = 28.0;
-const MINIMUM_WINDOW_WIDTH: f32 = 280.0;
-const MINIMUM_WINDOW_HEIGHT: f32 = 180.0;
-const WINDOW_EFFECT_EXTENT: f32 = 20.0;
+use viewkit::theme::desktop_metrics::WINDOW_EFFECT_EXTENT;
 const WINDOW_REVEAL_TRAVEL: f32 = window_decoration::TITLE_BAR_HEIGHT;
 
 pub(super) fn window_reveal_damage(frame: Rect) -> Rect {

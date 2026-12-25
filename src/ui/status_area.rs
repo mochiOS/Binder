@@ -20,7 +20,7 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
-const REVEAL_EDGE: f32 = 9.0;
+use viewkit::theme::desktop_metrics::REVEAL_EDGE;
 const OVERLAP_MARGIN: f32 = viewkit::decoration::metrics::CONTROL_REVEAL_MARGIN as f32;
 const NATIVE_POLL: Duration = Duration::from_millis(50);
 

@@ -1,8 +1,8 @@
 use super::*;
 use viewkit::draw_command::DrawCommand;
-pub(super) const HEADER: f32 = 44.;
+pub(super) use viewkit::theme::desktop_metrics::control_center::HEADER;
 const WIDTH: f32 = 4. * metrics::CONTROL_PITCH - metrics::CONTROL_GAP;
-const TRAY: f32 = 178.;
+use viewkit::theme::desktop_metrics::control_center::TRAY;
 use super::status_items::VOLUME;
 
 #[derive(Default)]

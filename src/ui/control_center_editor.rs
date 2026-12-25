@@ -1,3 +1,4 @@
+use viewkit::theme::desktop_metrics::control_center_editor::{CONTENT_PADDING, INTRO_HEIGHT, ROW_HEIGHT, ROW_GAP, CONTROL_SIZE};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -14,11 +15,6 @@ use viewkit::{
 
 use super::control_center::{CustomizationItem, customization_items};
 
-const CONTENT_PADDING: f32 = 22.0;
-const INTRO_HEIGHT: f32 = 68.0;
-const ROW_HEIGHT: f32 = 92.0;
-const ROW_GAP: f32 = 8.0;
-const CONTROL_SIZE: f32 = 32.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum EditorHit {
@@ -250,7 +246,7 @@ impl ControlCenterEditorView {
             .radius(CornerRadius::Medium)
             .paint(bounds, context);
         Icon::new(symbol)
-            .size(14.0)
+            .size(context.theme.layout.compact_icon_size)
             .color(if enabled {
                 Theme::current().shell.primary_text
             } else {
@@ -333,7 +329,7 @@ impl View for ControlCenterEditorView {
                 .radius(CornerRadius::Medium)
                 .paint(icon, context);
             Icon::new(item.symbol)
-                .size(18.0)
+                .size(context.theme.layout.control_icon_size)
                 .color(if *placement == StatusItemPlacement::Hidden {
                     Theme::current().shell.primary_text
                 } else {

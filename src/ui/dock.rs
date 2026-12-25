@@ -1,3 +1,4 @@
+use viewkit::theme::desktop_metrics::dock::{DOCK_MAGNIFICATION_RADIUS, DOCK_ICON_LIFT, DOCK_PRESS_DROP, DOCK_INTERACTION_TOP_OVERFLOW, DOCK_REDRAW_MARGIN, DOCK_MENU_WIDTH, DOCK_MENU_HEIGHT, DOCK_MENU_GAP, DOCK_TOOLTIP_MARGIN};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,24 +26,15 @@ const DOCK_ITEM_SIZE: f32 = metrics::DOCK_ICON;
 const DOCK_ITEM_GAP: f32 = metrics::DOCK_GAP;
 const DOCK_ICON_SIZE: f32 = metrics::DOCK_ICON;
 const DOCK_ICON_MAX_SIZE: f32 = DOCK_ICON_SIZE + 16.0;
-const DOCK_MAGNIFICATION_RADIUS: f32 = 96.0;
-const DOCK_ICON_LIFT: f32 = 15.0;
-const DOCK_PRESS_DROP: f32 = 5.0;
-const DOCK_INTERACTION_TOP_OVERFLOW: f32 = 26.0;
-const DOCK_REDRAW_MARGIN: f32 = 20.0;
-const DOCK_REVEAL_EDGE: f32 = 9.0;
+use viewkit::theme::desktop_metrics::REVEAL_EDGE as DOCK_REVEAL_EDGE;
 const NATIVE_OVERLAP_CACHE_INTERVAL: Duration = Duration::from_millis(50);
-const WINDOW_EFFECT_EXTENT: f32 = 20.0;
+use viewkit::theme::desktop_metrics::WINDOW_EFFECT_EXTENT;
 const APP_LIBRARY_BUNDLE_ID: &str = "internal:app-library";
 
-const DOCK_MENU_WIDTH: f32 = 180.0;
-const DOCK_MENU_HEIGHT: f32 = 80.0;
-const DOCK_MENU_GAP: f32 = 10.0;
-const DOCK_MENU_REDRAW_MARGIN: f32 = 16.0;
+use viewkit::theme::desktop_metrics::MENU_REDRAW_MARGIN as DOCK_MENU_REDRAW_MARGIN;
 
 const DOCK_SIDE_MARGIN: f32 = metrics::DOCK_SIDE_MARGIN;
 
-const DOCK_TOOLTIP_MARGIN: f32 = 10.0;
 
 struct DockItemVisual {
     icon: Rect,
@@ -802,22 +794,22 @@ where
         color: Color,
         context: &mut PaintContext<'_>,
     ) {
-        const WIDTH: f32 = 12.0;
-        const HEIGHT: f32 = 2.0;
-        const BOTTOM_MARGIN: f32 = 4.0;
+        let width = context.theme.spacing.medium;
+        let height = context.theme.spacing.micro;
+        let bottom_margin = context.theme.spacing.extra_small;
 
         let x = icon.origin.x
-            + (icon.size.width - WIDTH) / 2.0;
+            + (icon.size.width - width) / 2.0;
 
         let y = dock.origin.y + dock.size.height
-            - HEIGHT
-            - BOTTOM_MARGIN;
+            - height
+            - bottom_margin;
 
         Rectangle::new()
             .color(RectangleColor::Custom(color))
-            .radius(CornerRadius::Custom(1.0))
+            .radius(CornerRadius::Full)
             .paint(
-                Rect::new(x, y, WIDTH, HEIGHT),
+                Rect::new(x, y, width, height),
                 context,
             );
     }

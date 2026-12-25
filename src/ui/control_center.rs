@@ -1,3 +1,4 @@
+use viewkit::theme::desktop_metrics::control_center::{PANEL_WIDTH, PANEL_PADDING, TILE_LABEL_WIDTH, TILE_LABEL_GAP};
 use viewkit::draw_command::DrawCommand;
 use super::desktop_metrics as metrics;
 use appcore::localization::Language;
@@ -22,12 +23,8 @@ use viewkit::{
     view::{Constraints, MeasureContext, PaintContext},
 };
 
-const PANEL_WIDTH: f32 = 300.0;
 const PANEL_MARGIN: f32 = metrics::CHROME_RIGHT;
 const PANEL_TOP: f32 = metrics::CONTROL_TOP;
-const PANEL_PADDING: f32 = 16.0;
-const TILE_LABEL_WIDTH: f32 = 135.0;
-const TILE_LABEL_GAP: f32 = 10.0;
 
 #[cfg(test)]
 use super::status_items::parse_app_items;
@@ -484,7 +481,7 @@ impl<C: View> ControlCenterLayer<C> {
         let icon = Rect::new(frame.origin.x + 17., frame.origin.y + frame.size.height - 36., 26., 26.);
         let paint = |color, context: &mut PaintContext<'_>| {
             Icon::new(symbol)
-                .size(22.)
+                .size(context.theme.layout.control_icon_size)
                 .color(color)
                 .accessibility_label(self.language().text("Volume", "音量"))
                 .paint(icon, context);
@@ -578,7 +575,7 @@ impl<C: View> ControlCenterLayer<C> {
             Self::paint_focus_ring(back, CornerRadius::Full, context);
         }
         Icon::new(SymbolName::ArrowLeft)
-            .size(12.0)
+            .size(context.theme.layout.compact_icon_size)
             .color(context.theme.shell.primary_text)
             .paint(back, context);
     }
@@ -653,7 +650,7 @@ impl<C: View> ControlCenterLayer<C> {
             .radius(CornerRadius::Full)
             .paint(icon, context);
         Icon::new(SymbolName::Network)
-            .size(18.0)
+            .size(context.theme.layout.control_icon_size)
             .color(if state.enabled() {
                 context.theme.colors.accent.readable_foreground()
             } else {
@@ -905,7 +902,7 @@ impl<C: View> ControlCenterLayer<C> {
         let wide=bounds.size.width>100.;
         let icon=if wide{Rect::new(bounds.origin.x,bounds.origin.y,40.,bounds.size.height)}else{bounds};
         Rectangle::new().color(RectangleColor::Custom(color)).radius(CornerRadius::Full).paint(bounds,context);
-        Icon::new(item.symbol).size(24.)
+        Icon::new(item.symbol).size(context.theme.layout.control_icon_size)
             .color(tint)
             .accessibility_label(title).paint(icon,context);
         if focused{Self::paint_focus_ring(bounds,CornerRadius::Full,context);}

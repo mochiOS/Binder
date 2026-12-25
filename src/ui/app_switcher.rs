@@ -1,3 +1,4 @@
+use viewkit::theme::desktop_metrics::app_switcher::{ITEM_WIDTH, ITEM_HEIGHT, ICON_SIZE, PANEL_PADDING};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -13,10 +14,6 @@ use viewkit::{
 };
 
 const MAX_VISIBLE: usize = 7;
-const ITEM_WIDTH: f32 = 86.0;
-const ITEM_HEIGHT: f32 = 96.0;
-const ICON_SIZE: f32 = 56.0;
-const PANEL_PADDING: f32 = 16.0;
 
 #[derive(Clone)]
 pub(super) struct Entry {

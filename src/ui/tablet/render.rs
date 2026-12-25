@@ -1001,7 +1001,7 @@ impl TabletShell {
                 ),
                 context,
             );
-            Icon::new(SymbolName::X).size(14.0).paint(
+            Icon::new(SymbolName::X).size(context.theme.layout.compact_icon_size).paint(
                 Rect::new(
                     card.origin.x + card.size.width - 36.0,
                     card.origin.y + 8.0,
@@ -1295,7 +1295,7 @@ impl TabletShell {
         let right = geometry.bounds.origin.x + geometry.bounds.size.width - geometry.gap;
         if system.battery.available {
             Icon::new(SymbolName::BatteryFull)
-                .size(24.0)
+                .size(context.theme.layout.stepper_icon_size)
                 .color(foreground)
                 .paint(
                     Rect::new(right - 64.0, geometry.bounds.origin.y + 10.0, 28.0, 24.0),
@@ -1304,7 +1304,7 @@ impl TabletShell {
         }
         if system.network.available() {
             Icon::new(SymbolName::Wifi)
-                .size(20.0)
+                .size(context.theme.layout.control_icon_size)
                 .color(foreground)
                 .paint(
                     Rect::new(right - 24.0, geometry.bounds.origin.y + 10.0, 24.0, 24.0),
