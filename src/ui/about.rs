@@ -6,11 +6,11 @@ pub(crate) fn view() -> impl View + 'static {
             Theme::current().shell.content_background,
         )))
         .content(
-            Padding::all(28.0).content(
+            Padding::all(Theme::current().dialog.padding).content(
                 VStack::new()
                     .alignment(StackAlignment::Center)
                     .distribution(StackDistribution::Center)
-                    .gap(StackGap::Custom(8.0))
+                    .gap(StackGap::Small)
                     .child(
                         Text::styled("mochiOS", TextRole::TitleLarge)
                             .alignment(TextAlignment::Center)

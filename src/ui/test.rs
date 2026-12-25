@@ -18,12 +18,12 @@ impl Default for TestWindowState {
 pub(crate) fn view(state: TestWindowState) -> impl View + 'static {
     let rows = VStack::new()
         .alignment(StackAlignment::Stretch)
-        .gap(StackGap::Custom(6.0))
+        .gap(StackGap::Small)
         .children((1..=24).map(|index| {
-            Text::styled(format!("GPU accelerated row {index:02}"), TextRole::Label).height(24.0)
+            Text::styled(format!("GPU accelerated row {index:02}"), TextRole::Label).height(Theme::current().layout.control_height)
         }));
 
-    Padding::all(18.0).content(
+    Padding::all(Theme::current().dialog.padding).content(
         VStack::new()
             .alignment(StackAlignment::Stretch)
             .gap(StackGap::Medium)

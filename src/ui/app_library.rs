@@ -701,7 +701,7 @@ where
             if total > pane.rows() {
                 let unit = area.size.height / total as f32;
                 Rectangle::new().color(RectangleColor::Custom(context.theme.shell.field_border))
-                    .radius(CornerRadius::Custom(1.5))
+                    .radius(CornerRadius::Full)
                     .paint(Rect::new(area.origin.x + area.size.width - 3.0,
                         area.origin.y + unit * pane.first as f32, 3.0, unit * pane.rows() as f32), context);
             }

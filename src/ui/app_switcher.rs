@@ -204,12 +204,12 @@ impl<C: View> View for AppSwitcherLayer<C> {
                     .color(RectangleColor::Custom(
                         context.theme.shell.selection_soft,
                     ))
-                    .radius(CornerRadius::Custom(14.0))
+                    .radius(CornerRadius::Large)
                     .paint(item, context);
             } else if self.hovered.get() == Some(index) {
                 Rectangle::new()
                     .color(RectangleColor::Custom(context.theme.shell.item_hover))
-                    .radius(CornerRadius::Custom(14.0))
+                    .radius(CornerRadius::Large)
                     .paint(item, context);
             }
             let icon = Rect::new(
@@ -220,13 +220,15 @@ impl<C: View> View for AppSwitcherLayer<C> {
             );
             self.paint_icon(&entry.app, icon, context);
             if entry.minimized {
+                let marker = context.theme.layout.status_marker_size;
+                let offset = (ICON_SIZE - marker * 1.5).max(0.0);
                 Rectangle::new()
                     .color(RectangleColor::Custom(
                         context.theme.colors.text_secondary,
                     ))
-                    .radius(CornerRadius::Custom(3.0))
+                    .radius(CornerRadius::Full)
                     .paint(
-                        Rect::new(icon.origin.x + 47.0, icon.origin.y + 47.0, 6.0, 6.0),
+                        Rect::new(icon.origin.x + offset, icon.origin.y + offset, marker, marker),
                         context,
                     );
             }
