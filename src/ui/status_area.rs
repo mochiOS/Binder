@@ -21,7 +21,7 @@ use viewkit::{
 };
 
 use viewkit::theme::desktop_metrics::REVEAL_EDGE;
-const OVERLAP_MARGIN: f32 = viewkit::decoration::metrics::CONTROL_REVEAL_MARGIN as f32;
+pub(super) const OVERLAP_MARGIN: f32 = viewkit::decoration::metrics::CONTROL_REVEAL_MARGIN as f32;
 const NATIVE_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Default)]

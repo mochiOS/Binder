@@ -36,17 +36,19 @@ fn desktop_area(mut bounds: Rect, pinned: bool) -> Rect {
 }
 
 pub(crate) fn window_work_area(bounds: Rect, pinned: bool) -> Rect {
-    let width = bounds.size.width.max(1.0);
-    let height = bounds.size.height.max(1.0);
-    let side_inset = ui_size::SIDE_INSET.min((width - 1.0) / 2.0);
-    let top_inset = 0.0;
-    let desired_bottom_inset = if pinned { super::desktop_metrics::DOCK_HEIGHT } else { UiSpacing::DEFAULT.large };
-    let bottom_inset = desired_bottom_inset.min(height - top_inset - 1.0);
+    // Keep the clock visible on first placement. Users can still drag to the screen edge.
+    let mut area = desktop_area(bounds, pinned);
+    let top = (DESKTOP_TOP_INSET + super::status_area::OVERLAP_MARGIN).min((area.size.height - 1.0).max(0.0));
+    area.origin.y += top;
+    area.size.height = (area.size.height - top).max(1.0);
+    let width = area.size.width.max(1.0);
+    let side = ui_size::SIDE_INSET.min((width - 1.0) / 2.0);
+    let bottom = if pinned { 0.0 } else { UiSpacing::DEFAULT.large };
     Rect::new(
-        bounds.origin.x + side_inset,
-        bounds.origin.y + top_inset,
-        width - side_inset * 2.0,
-        height - top_inset - bottom_inset,
+        area.origin.x + side,
+        area.origin.y,
+        width - side * 2.0,
+        (area.size.height - bottom).max(1.0),
     )
 }
 
@@ -1192,6 +1194,17 @@ mod tests {
                 WindowLayer::<StatusProbe>::topmost_resize_window_at(&layer.windows.get(), point)
                     .is_none()
             );
+        }
+    }
+
+    #[test]
+    fn new_windows_leave_the_status_bar_visible() {
+        let screen = Rect::new(10.0, 20.0, 1280.0, 800.0);
+        for pinned in [true, false] {
+            let area = window_work_area(screen, pinned);
+            assert_eq!(area.origin.y, screen.origin.y + DESKTOP_TOP_INSET + super::super::status_area::OVERLAP_MARGIN);
+            let dock = if pinned { super::super::desktop_metrics::DOCK_HEIGHT } else { 0.0 };
+            assert!(area.origin.y + area.size.height <= screen.origin.y + screen.size.height - dock);
         }
     }
 
