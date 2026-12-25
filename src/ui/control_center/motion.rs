@@ -1,5 +1,6 @@
 //! Retarget from the last presented frame, including when the user edits twice
 //! within one animation. Scrolling is immediate and is not a layout change.
+use viewkit::theme::component_metrics::damage as ui_size;
 use super::*;
 use viewkit::{animation::Animation, theme::Motion};
 
@@ -93,7 +94,7 @@ impl<C: View> ControlCenterLayer<C> {
         let panel = frames.panel.get_or_insert_with(|| Frame::new(target, now));
         let old = panel.shown;
         if let Some(deadline) = panel.sample(target, motion, now) {
-            context.request_redraw_in_at(old.union(target).expanded(32.), deadline);
+            context.request_redraw_in_at(old.union(target).expanded(ui_size::PANEL_MARGIN), deadline);
         }
         let shown = panel.shown;
         frames.slots.retain(|id, _| grid.0.contains_key(id));

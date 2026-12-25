@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::tiles as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::desktop_metrics::control_center::{PANEL_WIDTH, PANEL_PADDING, TILE_LABEL_WIDTH, TILE_LABEL_GAP};
 use viewkit::draw_command::DrawCommand;
 use super::desktop_metrics as metrics;
@@ -255,7 +257,7 @@ impl<C: View> ControlCenterLayer<C> {
                     + (bounds.size.width - PANEL_WIDTH - PANEL_MARGIN).max(PANEL_MARGIN),
                 bounds.origin.y + PANEL_TOP,
                 PANEL_WIDTH.min(bounds.size.width - PANEL_MARGIN * 2.0),
-                330.0_f32.min(bounds.size.height - PANEL_TOP - PANEL_MARGIN),
+                ui_size::PANEL_MIN.min(bounds.size.height - PANEL_TOP - PANEL_MARGIN),
             );
         }
         panel_bounds(bounds,visible.max(2),false)
@@ -268,7 +270,7 @@ impl<C: View> ControlCenterLayer<C> {
         Self::surface_rect(panel, self.detail.get().is_some()).contains_rounded(Theme::current().radius.card, position)
     }
     fn edit_rect(panel:Rect)->Rect{
-        Rect::new(panel.origin.x+panel.size.width-76.,panel.origin.y,76.,34.)
+        Rect::new(panel.origin.x+panel.size.width-ui_size::EDIT_WIDTH,panel.origin.y,ui_size::EDIT_WIDTH,ui_size::HEADER_HEIGHT)
     }
     fn editor_button(&self)->Button{
         let state=self.interaction.clone();
@@ -280,7 +282,7 @@ impl<C: View> ControlCenterLayer<C> {
         .on_click(move || {let mut state=state.borrow_mut();state.layout=LayoutState::default();state.layout.editing=!editing;})
     }
     fn back_rect(panel: Rect) -> Rect {
-        Rect::new(panel.origin.x + 10.0, panel.origin.y + 10.0, 32.0, 30.0)
+        Rect::new(panel.origin.x + ui_size::ROW_GAP, panel.origin.y + ui_size::ROW_GAP, UiSpacing::DEFAULT.double_extra_large, ui_size::BACK_HEIGHT)
     }
 
     fn network_switch(&self) -> Switch {
@@ -291,19 +293,19 @@ impl<C: View> ControlCenterLayer<C> {
     }
 
     fn network_title_height(typography: &Typography, scale: f32) -> f32 {
-        (typography.style(TextRole::TitleSmall).line_height * scale).max(28.0)
+        (typography.style(TextRole::TitleSmall).line_height * scale).max(ui_size::TITLE_HEIGHT)
     }
 
     fn network_summary_top(panel: Rect, title_height: f32) -> f32 {
-        panel.origin.y + (12.0 + title_height + 8.0).max(50.0)
+        panel.origin.y + (UiSpacing::DEFAULT.medium + title_height + UiSpacing::DEFAULT.small).max(ui_size::SUMMARY_MIN_TOP)
     }
 
     fn network_switch_rect(panel: Rect, title_height: f32) -> Rect {
         Rect::new(
-            panel.origin.x + panel.size.width - 78.0,
-            Self::network_summary_top(panel, title_height) + 9.0,
-            58.0,
-            40.0,
+            panel.origin.x + panel.size.width - ui_size::TOGGLE_INSET,
+            Self::network_summary_top(panel, title_height) + ui_size::TOGGLE_TOP,
+            ui_size::TOGGLE_WIDTH,
+            ui_size::ICON_ZONE,
         )
     }
 
@@ -338,7 +340,7 @@ impl<C: View> ControlCenterLayer<C> {
         for item in visible {
             let r=self.shown_slot(panel,&item.id,grid.0[&item.id]);
             if r.contains(position){
-                if matches!(item.action,ItemAction::ShowNetwork) && position.x<r.origin.x+40.0_f32.min(r.size.width*0.67) {
+                if matches!(item.action,ItemAction::ShowNetwork) && position.x<r.origin.x+ui_size::ICON_ZONE.min(r.size.width*ui_size::ICON_FRACTION) {
                     return Some(Hit::NetworkToggle);
                 }
                 return Some(Hit::Item{id:item.id});
@@ -478,7 +480,7 @@ impl<C: View> ControlCenterLayer<C> {
         } else {
             SymbolName::VolumeHigh
         };
-        let icon = Rect::new(frame.origin.x + 17., frame.origin.y + frame.size.height - 36., 26., 26.);
+        let icon = Rect::new(frame.origin.x + ui_size::LEVEL_INSET, frame.origin.y + frame.size.height - ui_size::LEVEL_BOTTOM, ui_size::LEVEL_ICON, ui_size::LEVEL_ICON);
         let paint = |color, context: &mut PaintContext<'_>| {
             Icon::new(symbol)
                 .size(context.theme.layout.control_icon_size)
@@ -600,9 +602,9 @@ impl<C: View> ControlCenterLayer<C> {
             .color(context.theme.shell.primary_text)
             .paint(
                 Rect::new(
-                    panel.origin.x + 44.0,
-                    panel.origin.y + 12.0,
-                    panel.size.width - 88.0,
+                    panel.origin.x + ui_size::TITLE_INSET,
+                    panel.origin.y + UiSpacing::DEFAULT.medium,
+                    panel.size.width - ui_size::HEADING_RESERVED,
                     title_height,
                 ),
                 context,
@@ -612,7 +614,7 @@ impl<C: View> ControlCenterLayer<C> {
         let spacing = context.theme.spacing;
         let summary_top = Self::network_summary_top(panel, title_height);
         let toggle = Self::network_switch_rect(panel, title_height);
-        let status_left = panel.origin.x + PANEL_PADDING + 60.0;
+        let status_left = panel.origin.x + PANEL_PADDING + ui_size::STATUS_INSET;
         let status_width = (toggle.origin.x - status_left - spacing.small).max(0.0);
         let status = Text::styled(status, TextRole::Label)
             .weight(650)
@@ -629,17 +631,17 @@ impl<C: View> ControlCenterLayer<C> {
             panel.origin.x + PANEL_PADDING,
             summary_top,
             (panel.size.width - PANEL_PADDING * 2.0).max(0.0),
-            (status_size.height + spacing.small * 2.0).max(62.0),
+            (status_size.height + spacing.small * 2.0).max(ui_size::SUMMARY_MIN_HEIGHT),
         );
         Rectangle::new()
             .color(RectangleColor::Custom(context.theme.card.background))
             .radius(CornerRadius::Large)
             .paint(summary, context);
         let icon = Rect::new(
-            summary.origin.x + 10.0,
-            summary.origin.y + (summary.size.height - 40.0) * 0.5,
-            40.0,
-            40.0,
+            summary.origin.x + ui_size::ROW_GAP,
+            summary.origin.y + (summary.size.height - ui_size::ICON_ZONE) * 0.5,
+            ui_size::ICON_ZONE,
+            ui_size::ICON_ZONE,
         );
         Rectangle::new()
             .color(RectangleColor::Custom(if state.enabled() {
@@ -671,9 +673,9 @@ impl<C: View> ControlCenterLayer<C> {
         for (index, (label, value)) in details.into_iter().enumerate() {
             let row = Rect::new(
                 summary.origin.x,
-                summary.origin.y + summary.size.height + 10.0 + index as f32 * 50.0,
+                summary.origin.y + summary.size.height + ui_size::ROW_GAP + index as f32 * ui_size::ROW_PITCH,
                 summary.size.width,
-                42.0,
+                ui_size::ROW_HEIGHT,
             );
             Self::paint_detail_value(row, label, value, context);
         }
@@ -686,10 +688,10 @@ impl<C: View> ControlCenterLayer<C> {
             .alignment(TextAlignment::Center)
             .paint(
                 Rect::new(
-                    panel.origin.x + 44.0,
-                    panel.origin.y + 12.0,
-                    panel.size.width - 88.0,
-                    28.0,
+                    panel.origin.x + ui_size::TITLE_INSET,
+                    panel.origin.y + UiSpacing::DEFAULT.medium,
+                    panel.size.width - ui_size::HEADING_RESERVED,
+                    ui_size::TITLE_HEIGHT,
                 ),
                 context,
             );
@@ -698,9 +700,9 @@ impl<C: View> ControlCenterLayer<C> {
         Text::styled(value, TextRole::TitleSmall).center_visible_ink(true).paint(
             Rect::new(
                 panel.origin.x + PANEL_PADDING,
-                panel.origin.y + 66.0,
+                panel.origin.y + ui_size::DETAIL_TOP,
                 panel.size.width - PANEL_PADDING * 2.0,
-                54.0,
+                ui_size::LEVEL_HEIGHT,
             ),
             context,
         );
@@ -709,9 +711,9 @@ impl<C: View> ControlCenterLayer<C> {
             .paint(
                 Rect::new(
                     panel.origin.x + PANEL_PADDING,
-                    panel.origin.y + 126.0,
+                    panel.origin.y + ui_size::DETAIL_FOOTER,
                     panel.size.width - PANEL_PADDING * 2.0,
-                    24.0,
+                    UiSpacing::DEFAULT.extra_large,
                 ),
                 context,
             );
@@ -759,10 +761,10 @@ impl<C: View> ControlCenterLayer<C> {
             .color(context.theme.shell.primary_text)
             .paint(
                 Rect::new(
-                    panel.origin.x + 44.0,
-                    panel.origin.y + 12.0,
-                    panel.size.width - 88.0,
-                    28.0,
+                    panel.origin.x + ui_size::TITLE_INSET,
+                    panel.origin.y + UiSpacing::DEFAULT.medium,
+                    panel.size.width - ui_size::HEADING_RESERVED,
+                    ui_size::TITLE_HEIGHT,
                 ),
                 context,
             );
@@ -774,9 +776,9 @@ impl<C: View> ControlCenterLayer<C> {
                 .paint(
                     Rect::new(
                         panel.origin.x + PANEL_PADDING,
-                        panel.origin.y + 54.0,
+                        panel.origin.y + ui_size::CONTENT_TOP,
                         panel.size.width - PANEL_PADDING * 2.0,
-                        82.0,
+                        ui_size::SUMMARY_HEIGHT,
                     ),
                     context,
                 );
@@ -787,10 +789,10 @@ impl<C: View> ControlCenterLayer<C> {
                 .color(context.theme.shell.primary_text)
                 .paint(
                     Rect::new(
-                        panel.origin.x + PANEL_PADDING + 12.0,
-                        panel.origin.y + 68.0,
-                        panel.size.width - PANEL_PADDING * 2.0 - 24.0,
-                        24.0,
+                        panel.origin.x + PANEL_PADDING + UiSpacing::DEFAULT.medium,
+                        panel.origin.y + ui_size::SUMMARY_TITLE_TOP,
+                        panel.size.width - PANEL_PADDING * 2.0 - UiSpacing::DEFAULT.extra_large,
+                        UiSpacing::DEFAULT.extra_large,
                     ),
                     context,
                 );
@@ -800,10 +802,10 @@ impl<C: View> ControlCenterLayer<C> {
                 .color(context.theme.shell.secondary_text)
                 .paint(
                     Rect::new(
-                        panel.origin.x + PANEL_PADDING + 12.0,
-                        panel.origin.y + 94.0,
-                        panel.size.width - PANEL_PADDING * 2.0 - 24.0,
-                        20.0,
+                        panel.origin.x + PANEL_PADDING + UiSpacing::DEFAULT.medium,
+                        panel.origin.y + ui_size::SUMMARY_TEXT_TOP,
+                        panel.size.width - PANEL_PADDING * 2.0 - UiSpacing::DEFAULT.extra_large,
+                        ui_size::SUMMARY_TEXT_HEIGHT,
                     ),
                     context,
                 );
@@ -813,9 +815,9 @@ impl<C: View> ControlCenterLayer<C> {
         for (index, row) in card.rows.iter().take(4).enumerate() {
             let bounds = Rect::new(
                 panel.origin.x + PANEL_PADDING,
-                panel.origin.y + 54.0 + index as f32 * 52.0,
+                panel.origin.y + ui_size::CONTENT_TOP + index as f32 * ui_size::DETAIL_PITCH,
                 panel.size.width - PANEL_PADDING * 2.0,
-                44.0,
+                ui_size::DETAIL_HEIGHT,
             );
             Self::paint_detail_value(bounds, &row.label, &row.value, context);
         }
@@ -858,7 +860,7 @@ impl<C: View> ControlCenterLayer<C> {
         let title = item.title(self.language());
         let mut detail_bounds=bounds;
         if split {
-            let width=40.0_f32.min(bounds.size.width*0.67);
+            let width=ui_size::ICON_ZONE.min(bounds.size.width*ui_size::ICON_FRACTION);
             detail_bounds.origin.x+=width;
             detail_bounds.size.width-=width;
             let mut toggle=viewkit::accessibility::AccessibilityNode::new(
@@ -899,29 +901,29 @@ impl<C: View> ControlCenterLayer<C> {
             tint=viewkit::animation::interpolate(tint,context.theme.colors.accent,amount);
             if let Some(deadline)=next{context.request_redraw_in_at(bounds,deadline);}
         }
-        let wide=bounds.size.width>100.;
-        let icon=if wide{Rect::new(bounds.origin.x,bounds.origin.y,40.,bounds.size.height)}else{bounds};
+        let wide=bounds.size.width>ui_size::WIDE_WIDTH;
+        let icon=if wide{Rect::new(bounds.origin.x,bounds.origin.y,ui_size::ICON_ZONE,bounds.size.height)}else{bounds};
         Rectangle::new().color(RectangleColor::Custom(color)).radius(CornerRadius::Full).paint(bounds,context);
         Icon::new(item.symbol).size(context.theme.layout.control_icon_size)
             .color(tint)
             .accessibility_label(title).paint(icon,context);
         if focused{Self::paint_focus_ring(bounds,CornerRadius::Full,context);}
         if wide{
-            let x=bounds.origin.x+40.;
+            let x=bounds.origin.x+ui_size::ICON_ZONE;
             let y=bounds.origin.y+bounds.size.height*0.5;
-            Text::caption(title).center_visible_ink(true).paint(Rect::new(x,y-if active.is_some(){22.}else{11.},bounds.size.width-46.,22.),context);
+            Text::caption(title).center_visible_ink(true).paint(Rect::new(x,y-if active.is_some(){ui_size::LINE_HEIGHT}else{ui_size::HALF_LINE},bounds.size.width-ui_size::LABEL_RESERVED,ui_size::LINE_HEIGHT),context);
             if let Some(enabled)=active{
                 let state=if enabled{self.language().text("On","オン")}else{self.language().text("Off","オフ")};
-                Text::caption(state).center_visible_ink(true).color(context.theme.shell.secondary_text).paint(Rect::new(x,y,bounds.size.width-46.,22.),context);
+                Text::caption(state).center_visible_ink(true).color(context.theme.shell.secondary_text).paint(Rect::new(x,y,bounds.size.width-ui_size::LABEL_RESERVED,ui_size::LINE_HEIGHT),context);
             }
         }else{
             if active==Some(true){
                 Rectangle::new().color(RectangleColor::Custom(context.theme.colors.text_primary)).radius(CornerRadius::Full)
-                    .paint(Rect::new(bounds.origin.x+bounds.size.width*0.5-6.,bounds.origin.y+bounds.size.height-10.,12.,3.),context);
+                    .paint(Rect::new(bounds.origin.x+bounds.size.width*0.5-ui_size::MARKER_HALF_WIDTH,bounds.origin.y+bounds.size.height-ui_size::ROW_GAP,ui_size::MARKER_WIDTH,ui_size::MARKER_HEIGHT),context);
             }
             if hovered||focused{
                 Text::caption(title).center_visible_ink(true).color(context.theme.shell.primary_text).alignment(TextAlignment::End)
-                    .paint(Rect::new(bounds.origin.x-TILE_LABEL_WIDTH-TILE_LABEL_GAP,bounds.origin.y+18.,TILE_LABEL_WIDTH,24.),context);
+                    .paint(Rect::new(bounds.origin.x-TILE_LABEL_WIDTH-TILE_LABEL_GAP,bounds.origin.y+ui_size::TILE_TEXT_TOP,TILE_LABEL_WIDTH,UiSpacing::DEFAULT.extra_large),context);
             }
         }
     }
@@ -1030,7 +1032,7 @@ impl<C: View> View for ControlCenterLayer<C> {
                 anchor: Point::new(panel.origin.x + panel.size.width, panel.origin.y),
                 scale: context.theme.motion.menu_closed_scale
                     + (1.0 - context.theme.motion.menu_closed_scale) * amount,
-                offset: Point::new(0.0, -6.0 * (1.0-amount)),
+                offset: Point::new(0.0, -ui_size::SLIDE * (1.0-amount)),
                 opacity: amount,
             };
             interaction.presented = Some(transform);
@@ -1129,7 +1131,7 @@ impl<C: View> ControlCenterLayer<C> {
             }
             (TouchPhase::Moved,Some((active,previous,scrolling))) if active==id=>{
                 let dy=position.y-previous.y;
-                if (scrolling||dy.abs()>7.)&&!self.interaction.borrow().layout.editing&&!self.volume_interaction.is_dragging()&&self.detail.get().is_none(){
+                if (scrolling||dy.abs()>ui_size::SCROLL_THRESHOLD)&&!self.interaction.borrow().layout.editing&&!self.volume_interaction.is_dragging()&&self.detail.get().is_none(){
                     let mut state=self.interaction.borrow_mut();
                     state.hold=None;
                     state.pressed=None;
@@ -1173,7 +1175,7 @@ impl<C: View> ControlCenterLayer<C> {
         }
         if event
             .position()
-            .is_some_and(|p| p.y < bounds.origin.y + 54.0)
+            .is_some_and(|p| p.y < bounds.origin.y + metrics::SYSTEM_HEIGHT)
         {
             let result = self.content.handle_event(bounds, event, context);
             self.dispatch_status_request(context);
@@ -1296,7 +1298,7 @@ impl<C: View> ControlCenterLayer<C> {
                 }
             ViewEvent::PointerMoved{position}=>{
                 let mut state=self.interaction.borrow_mut();
-                if state.hold.is_some_and(|(p,_)|(p.x-position.x).abs()+(p.y-position.y).abs()>8.){state.hold=None;}
+                if state.hold.is_some_and(|(p,_)|(p.x-position.x).abs()+(p.y-position.y).abs()>UiSpacing::DEFAULT.small){state.hold=None;}
             }
             ViewEvent::PointerReleased{..}|ViewEvent::PointerLeft|ViewEvent::Scroll{..}=>self.interaction.borrow_mut().hold=None,
             _=>{}

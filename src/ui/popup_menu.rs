@@ -74,7 +74,10 @@ where
             control_center_open,
             interaction,
 
-            trigger_frame: Rect::new(5.0, 5.0, 44.0, 44.0),
+            trigger_frame: {
+                use viewkit::theme::component_metrics::status::{LOGO_TARGET, TRIGGER_INSET};
+                Rect::new(TRIGGER_INSET, TRIGGER_INSET, LOGO_TARGET, LOGO_TARGET)
+            },
         }
     }
 

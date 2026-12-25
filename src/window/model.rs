@@ -1,3 +1,4 @@
+use viewkit::theme::component_metrics::placement as ui_size;
 use crate::platform::{
     CloseWindowRequest, ProcessId, RemoteWindowId, WindowFocusChangedNotification,
     WindowResizedNotification,
@@ -311,7 +312,7 @@ impl DesktopWindows {
         self.windows.push(DesktopWindow {
             id,
             title: String::from("Customize Control Center"),
-            frame: Rect::new(370.0, 110.0, 540.0, 590.0),
+            frame: Rect::new(ui_size::PRIMARY_LEFT, ui_size::PRIMARY_TOP, ui_size::PRIMARY_WIDTH, ui_size::PRIMARY_HEIGHT),
             resizable: false,
             minimized: false,
             close_requested: false,
@@ -342,7 +343,7 @@ impl DesktopWindows {
         self.windows.push(DesktopWindow {
             id,
             title: title.to_owned(),
-            frame: Rect::new(430.0, 240.0, 420.0, 250.0),
+            frame: Rect::new(ui_size::SECONDARY_LEFT, ui_size::SECONDARY_TOP, ui_size::SECONDARY_WIDTH, ui_size::SECONDARY_HEIGHT),
             resizable: false,
             minimized: false,
             close_requested: false,
@@ -393,7 +394,7 @@ impl DesktopWindows {
             id,
             title,
 
-            frame: Rect::new(430.0, 190.0, width as f32, height as f32),
+            frame: Rect::new(ui_size::SECONDARY_LEFT, ui_size::AUX_TOP, width as f32, height as f32),
 
             resizable,
             minimized: false,
@@ -820,12 +821,12 @@ impl DesktopWindows {
     ) -> (WindowId, RemoteWindowId) {
         let id = self.allocate_id();
         let remote_window = RemoteWindowId(id.0);
-        let offset = ((id.0.saturating_sub(1) % 6) as f32) * 28.0;
+        let offset = ((id.0.saturating_sub(1) % 6) as f32) * ui_size::CASCADE;
 
         self.windows.push(DesktopWindow {
             id,
             title,
-            frame: Rect::new(360.0 + offset, 160.0 + offset, width as f32, height as f32),
+            frame: Rect::new(ui_size::REMOTE_LEFT + offset, ui_size::REMOTE_TOP + offset, width as f32, height as f32),
             resizable,
             minimized: false,
             close_requested: false,
@@ -852,12 +853,12 @@ impl DesktopWindows {
     ) -> (WindowId, RemoteWindowId) {
         let id = self.allocate_id();
         let remote_window = RemoteWindowId(id.0);
-        let offset = ((id.0.saturating_sub(1) % 6) as f32) * 28.0;
+        let offset = ((id.0.saturating_sub(1) % 6) as f32) * ui_size::CASCADE;
 
         self.windows.push(DesktopWindow {
             id,
             title,
-            frame: Rect::new(320.0 + offset, 150.0 + offset, width as f32, height as f32),
+            frame: Rect::new(ui_size::LOCAL_LEFT + offset, ui_size::LOCAL_TOP + offset, width as f32, height as f32),
             resizable,
             minimized: false,
             close_requested: false,

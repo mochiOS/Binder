@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::tile_editor as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::desktop_metrics::control_center_editor::{CONTENT_PADDING, INTRO_HEIGHT, ROW_HEIGHT, ROW_GAP, CONTROL_SIZE};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -107,25 +109,25 @@ impl ControlCenterEditorView {
         Rect::new(
             list.origin.x,
             list.origin.y + index as f32 * (ROW_HEIGHT + ROW_GAP) - scroll_offset,
-            list.size.width - 8.0,
+            list.size.width - UiSpacing::DEFAULT.small,
             ROW_HEIGHT,
         )
     }
 
     fn button_bounds(row: Rect, slot: usize) -> Rect {
         Rect::new(
-            row.origin.x + row.size.width - 12.0 - (2 - slot.min(1)) as f32 * (CONTROL_SIZE + 6.0),
-            row.origin.y + 12.0,
+            row.origin.x + row.size.width - UiSpacing::DEFAULT.medium - (2 - slot.min(1)) as f32 * (CONTROL_SIZE + ui_size::ACTION_GAP),
+            row.origin.y + UiSpacing::DEFAULT.medium,
             CONTROL_SIZE,
             CONTROL_SIZE,
         )
     }
     fn toggle_bounds(row: Rect) -> Rect {
         Rect::new(
-            row.origin.x + 12.0,
-            row.origin.y + 54.0,
-            (row.size.width - 24.0).max(0.0),
-            28.0,
+            row.origin.x + UiSpacing::DEFAULT.medium,
+            row.origin.y + ui_size::DESCRIPTION_TOP,
+            (row.size.width - UiSpacing::DEFAULT.extra_large).max(0.0),
+            ui_size::DESCRIPTION_HEIGHT,
         )
     }
     fn placement_control(&self, item: &CustomizationItem) -> SegmentedControl {
@@ -235,7 +237,7 @@ impl ControlCenterEditorView {
         let pressed = interaction.pressed.as_ref() == Some(&hit) && hovered;
         Rectangle::new()
             .color(RectangleColor::Custom(if !enabled {
-                Theme::current().shell.item_enabled.with_alpha(90)
+                Theme::current().shell.item_enabled.with_alpha(viewkit::theme::component_metrics::opacity::MUTED_ITEM)
             } else if pressed {
                 Theme::current().shell.action_hover
             } else if hovered {
@@ -250,7 +252,7 @@ impl ControlCenterEditorView {
             .color(if enabled {
                 Theme::current().shell.primary_text
             } else {
-                Theme::current().shell.secondary_text.with_alpha(100)
+                Theme::current().shell.secondary_text.with_alpha(viewkit::theme::component_metrics::opacity::MUTED_LABEL)
             })
             .paint(bounds, context);
     }
@@ -258,7 +260,7 @@ impl ControlCenterEditorView {
 
 impl View for ControlCenterEditorView {
     fn measure(&self, constraints: Constraints, _context: &mut MeasureContext<'_>) -> Size {
-        constraints.constrain(Size::new(540.0, 550.0))
+        constraints.constrain(Size::new(ui_size::WIDTH, ui_size::HEIGHT))
     }
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
@@ -268,9 +270,9 @@ impl View for ControlCenterEditorView {
             .paint(
                 Rect::new(
                     bounds.origin.x + CONTENT_PADDING,
-                    bounds.origin.y + 16.0,
+                    bounds.origin.y + UiSpacing::DEFAULT.large,
                     bounds.size.width - CONTENT_PADDING * 2.0,
-                    24.0,
+                    UiSpacing::DEFAULT.extra_large,
                 ),
                 context,
             );
@@ -282,9 +284,9 @@ impl View for ControlCenterEditorView {
         .paint(
             Rect::new(
                 bounds.origin.x + CONTENT_PADDING,
-                bounds.origin.y + 42.0,
+                bounds.origin.y + ui_size::SUBTITLE_TOP,
                 bounds.size.width - CONTENT_PADDING * 2.0,
-                20.0,
+                ui_size::SUBTITLE_HEIGHT,
             ),
             context,
         );
@@ -317,7 +319,7 @@ impl View for ControlCenterEditorView {
                 ))
                 .paint(row, context);
 
-            let icon = Rect::new(row.origin.x + 12.0, row.origin.y + 9.0, 40.0, 40.0);
+            let icon = Rect::new(row.origin.x + UiSpacing::DEFAULT.medium, row.origin.y + ui_size::ICON_TOP, UiSpacing::DEFAULT.triple_extra_large, UiSpacing::DEFAULT.triple_extra_large);
             Rectangle::new()
                 .color(RectangleColor::Custom(
                     if *placement == StatusItemPlacement::Hidden {
@@ -341,10 +343,10 @@ impl View for ControlCenterEditorView {
                 .color(Theme::current().shell.primary_text)
                 .paint(
                     Rect::new(
-                        row.origin.x + 64.0,
-                        row.origin.y + 8.0,
-                        (row.size.width - 170.0).max(0.0),
-                        22.0,
+                        row.origin.x + UiSpacing::DEFAULT.giant,
+                        row.origin.y + UiSpacing::DEFAULT.small,
+                        (row.size.width - ui_size::RESERVED_WIDTH).max(0.0),
+                        ui_size::TITLE_HEIGHT,
                     ),
                     context,
                 );
@@ -352,10 +354,10 @@ impl View for ControlCenterEditorView {
                 .color(Theme::current().shell.secondary_text)
                 .paint(
                     Rect::new(
-                        row.origin.x + 64.0,
-                        row.origin.y + 30.0,
-                        (row.size.width - 170.0).max(0.0),
-                        18.0,
+                        row.origin.x + UiSpacing::DEFAULT.giant,
+                        row.origin.y + ui_size::CAPTION_TOP,
+                        (row.size.width - ui_size::RESERVED_WIDTH).max(0.0),
+                        ui_size::CAPTION_HEIGHT,
                     ),
                     context,
                 );
@@ -385,7 +387,7 @@ impl View for ControlCenterEditorView {
         if maximum > 0.0 {
             let thumb_height = (list.size.height * list.size.height
                 / Self::content_height(items.len()))
-            .max(32.0)
+            .max(UiSpacing::DEFAULT.double_extra_large)
             .min(list.size.height);
             let thumb_y = list.origin.y + (list.size.height - thumb_height) * offset / maximum;
             Rectangle::new()
@@ -395,9 +397,9 @@ impl View for ControlCenterEditorView {
                 .radius(CornerRadius::Full)
                 .paint(
                     Rect::new(
-                        list.origin.x + list.size.width - 4.0,
+                        list.origin.x + list.size.width - UiSpacing::DEFAULT.extra_small,
                         thumb_y,
-                        4.0,
+                        UiSpacing::DEFAULT.extra_small,
                         thumb_height,
                     ),
                     context,

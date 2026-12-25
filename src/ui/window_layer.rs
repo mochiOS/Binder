@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::window as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::desktop_metrics::window_layer::{RESIZE_HANDLE_OUTER_SIZE, RESIZE_HANDLE_INNER_SIZE, RESIZE_CORNER_LENGTH, MINIMUM_WINDOW_WIDTH, MINIMUM_WINDOW_HEIGHT};
 use crate::control_center_preferences::ControlCenterPreferences;
 use crate::desktop::{ResizeEdge, WindowResize};
@@ -36,9 +38,9 @@ fn desktop_area(mut bounds: Rect, pinned: bool) -> Rect {
 pub(crate) fn window_work_area(bounds: Rect, pinned: bool) -> Rect {
     let width = bounds.size.width.max(1.0);
     let height = bounds.size.height.max(1.0);
-    let side_inset = 20.0_f32.min((width - 1.0) / 2.0);
+    let side_inset = ui_size::SIDE_INSET.min((width - 1.0) / 2.0);
     let top_inset = 0.0;
-    let desired_bottom_inset = if pinned { super::desktop_metrics::DOCK_HEIGHT } else { 16.0 };
+    let desired_bottom_inset = if pinned { super::desktop_metrics::DOCK_HEIGHT } else { UiSpacing::DEFAULT.large };
     let bottom_inset = desired_bottom_inset.min(height - top_inset - 1.0);
     Rect::new(
         bounds.origin.x + side_inset,

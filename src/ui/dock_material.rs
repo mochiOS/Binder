@@ -51,16 +51,16 @@ impl DockMaterial {
             }
         }
         material.border = edge.with_alpha(low);
-        material.running_indicator = surface.readable_foreground().with_alpha(230);
-        material.separator = surface.readable_foreground().with_alpha(48);
+        material.running_indicator = surface.readable_foreground().with_alpha(viewkit::theme::component_metrics::opacity::DOCK_INDICATOR);
+        material.separator = surface.readable_foreground().with_alpha(viewkit::theme::component_metrics::opacity::DOCK_SEPARATOR);
         material
     }
 
     pub(super) fn for_theme(theme: &Theme) -> Self {
         Self {
             background: theme.shell.bar_background,
-            border: theme.colors.border_strong.with_alpha(40),
-            separator: theme.colors.text_primary.with_alpha(48),
+            border: theme.colors.border_strong.with_alpha(viewkit::theme::component_metrics::opacity::DOCK_BORDER),
+            separator: theme.colors.text_primary.with_alpha(viewkit::theme::component_metrics::opacity::DOCK_SEPARATOR),
             item_hover: theme.shell.item_hover,
             app_library_icon_background: theme.colors.elevated_surface,
             app_library_icon_border: theme.colors.border,

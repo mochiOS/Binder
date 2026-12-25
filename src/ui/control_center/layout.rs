@@ -1,7 +1,9 @@
+use viewkit::theme::component_metrics::tiles as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use super::*;
 use viewkit::draw_command::DrawCommand;
 pub(super) use viewkit::theme::desktop_metrics::control_center::HEADER;
-const WIDTH: f32 = 4. * metrics::CONTROL_PITCH - metrics::CONTROL_GAP;
+const WIDTH: f32 = ui_size::COLUMNS * metrics::CONTROL_PITCH - metrics::CONTROL_GAP;
 use viewkit::theme::desktop_metrics::control_center::{TRAY, TRAY_FOCUS_INSET, TRAY_ROW_HEIGHT};
 use super::status_items::VOLUME;
 
@@ -65,7 +67,7 @@ fn tray(p: Rect) -> Rect {
     )
 }
 fn reset(p: Rect) -> Rect {
-    Rect::new(p.origin.x, p.origin.y, 136., 34.)
+    Rect::new(p.origin.x, p.origin.y, ui_size::TRAY_TITLE_WIDTH, ui_size::HEADER_HEIGHT)
 }
 impl<C: View> ControlCenterLayer<C> {
     pub(super) fn grid(&self) -> Grid {
@@ -90,7 +92,7 @@ impl<C: View> ControlCenterLayer<C> {
     }
     pub(super) fn slot_rect(&self, panel: Rect, s: Slot) -> Rect {
         let b = body(panel);
-        let pitch = (b.size.width + metrics::CONTROL_GAP) / 4.;
+        let pitch = (b.size.width + metrics::CONTROL_GAP) / ui_size::COLUMNS;
         Rect::new(
             b.origin.x + f32::from(s.x) * pitch,
             b.origin.y + f32::from(s.y) * metrics::CONTROL_PITCH
@@ -173,9 +175,9 @@ impl<C: View> ControlCenterLayer<C> {
                 .center_visible_ink(true)
                 .paint(
                     Rect::new(
-                        t.origin.x + 6.,
+                        t.origin.x + ui_size::LABEL_INSET,
                         t.origin.y,
-                        (t.size.width - 12.).max(0.),
+                        (t.size.width - UiSpacing::DEFAULT.medium).max(0.),
                         TRAY_ROW_HEIGHT,
                     ),
                     c,
@@ -185,9 +187,9 @@ impl<C: View> ControlCenterLayer<C> {
                 if self.interaction.borrow().layout.selected.as_ref() == Some(&id) {
                     Self::paint_focus_ring(
                         Rect::new(
-                            t.origin.x + 4.,
+                            t.origin.x + UiSpacing::DEFAULT.extra_small,
                             t.origin.y + i as f32 * TRAY_ROW_HEIGHT - offset + TRAY_FOCUS_INSET,
-                            (t.size.width - 8.).max(0.),
+                            (t.size.width - UiSpacing::DEFAULT.small).max(0.),
                             TRAY_ROW_HEIGHT - 2. * TRAY_FOCUS_INSET,
                         ),
                         CornerRadius::Full,
@@ -196,9 +198,9 @@ impl<C: View> ControlCenterLayer<C> {
                 }
                 Text::caption(label).center_visible_ink(true).paint(
                     Rect::new(
-                        t.origin.x + 6.,
+                        t.origin.x + ui_size::LABEL_INSET,
                         t.origin.y + i as f32 * TRAY_ROW_HEIGHT - offset,
-                        (t.size.width - 12.).max(0.),
+                        (t.size.width - UiSpacing::DEFAULT.medium).max(0.),
                         TRAY_ROW_HEIGHT,
                     ),
                     c,
@@ -212,7 +214,7 @@ impl<C: View> ControlCenterLayer<C> {
             )
             .center_visible_ink(true)
             .paint(
-                Rect::new(p.origin.x + 6., p.origin.y, p.size.width - 86., 34.),
+                Rect::new(p.origin.x + ui_size::LABEL_INSET, p.origin.y, p.size.width - ui_size::TITLE_RESERVED, ui_size::HEADER_HEIGHT),
                 c,
             );
         }
@@ -267,13 +269,13 @@ impl<C: View> ControlCenterLayer<C> {
                 }
                 Text::caption("−")
                     .center_visible_ink(true)
-                    .paint(Rect::new(r.origin.x + 5., r.origin.y, 22., 22.), c);
+                    .paint(Rect::new(r.origin.x + ui_size::REMOVE_INSET, r.origin.y, ui_size::EDIT_ICON, ui_size::EDIT_ICON), c);
                 Text::caption("◢").center_visible_ink(true).paint(
                     Rect::new(
-                        r.origin.x + r.size.width - 18.,
-                        r.origin.y + r.size.height - 22.,
-                        18.,
-                        22.,
+                        r.origin.x + r.size.width - ui_size::GRIP_WIDTH,
+                        r.origin.y + r.size.height - ui_size::EDIT_ICON,
+                        ui_size::GRIP_WIDTH,
+                        ui_size::EDIT_ICON,
                     ),
                     c,
                 );
@@ -290,7 +292,7 @@ impl<C: View> ControlCenterLayer<C> {
         start: Point,
         q: Point,
     ) -> bool {
-        let pitch = (b.size.width + metrics::CONTROL_GAP) / 4.;
+        let pitch = (b.size.width + metrics::CONTROL_GAP) / ui_size::COLUMNS;
         let x = (q.x - b.origin.x) / pitch;
         let y =
             (q.y - b.origin.y + self.interaction.borrow().layout.scroll) / metrics::CONTROL_PITCH;
@@ -480,12 +482,12 @@ impl<C: View> ControlCenterLayer<C> {
                             .map(|(id, s)| (id.clone(), *s));
                     if let Some((id, s)) = target {
                         let r = self.shown_slot(p, &id, s);
-                        if q.x < r.origin.x + 24. && q.y < r.origin.y + 24. {
+                        if q.x < r.origin.x + ui_size::HANDLE_TARGET && q.y < r.origin.y + ui_size::HANDLE_TARGET {
                             g.0.remove(&id);
                             self.commit_grid(Some(g));
                         } else {
-                            let resize = q.x > r.origin.x + r.size.width - 24.
-                                && q.y > r.origin.y + r.size.height - 24.;
+                            let resize = q.x > r.origin.x + r.size.width - ui_size::HANDLE_TARGET
+                                && q.y > r.origin.y + r.size.height - ui_size::HANDLE_TARGET;
                             self.interaction.borrow_mut().layout.drag = Some((id, resize, *q));
                         }
                     }

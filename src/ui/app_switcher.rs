@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::switcher as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::desktop_metrics::app_switcher::{ITEM_WIDTH, ITEM_HEIGHT, ICON_SIZE, PANEL_PADDING};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -214,7 +216,7 @@ impl<C: View> View for AppSwitcherLayer<C> {
             }
             let icon = Rect::new(
                 item.origin.x + (item.size.width - ICON_SIZE) / 2.0,
-                item.origin.y + 7.0,
+                item.origin.y + ui_size::ICON_TOP,
                 ICON_SIZE,
                 ICON_SIZE,
             );
@@ -236,10 +238,10 @@ impl<C: View> View for AppSwitcherLayer<C> {
                 .alignment(TextAlignment::Center)
                 .paint(
                     Rect::new(
-                        item.origin.x + 4.0,
-                        item.origin.y + 68.0,
-                        item.size.width - 8.0,
-                        20.0,
+                        item.origin.x + UiSpacing::DEFAULT.extra_small,
+                        item.origin.y + ui_size::LABEL_TOP,
+                        item.size.width - UiSpacing::DEFAULT.small,
+                        ui_size::LABEL_HEIGHT,
                     ),
                     context,
                 );

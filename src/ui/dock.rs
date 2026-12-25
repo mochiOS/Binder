@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::dock as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::desktop_metrics::dock::{DOCK_MAGNIFICATION_RADIUS, DOCK_ICON_LIFT, DOCK_PRESS_DROP, DOCK_INTERACTION_TOP_OVERFLOW, DOCK_REDRAW_MARGIN, DOCK_MENU_WIDTH, DOCK_MENU_HEIGHT, DOCK_MENU_GAP, DOCK_TOOLTIP_MARGIN};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -25,7 +27,7 @@ const DOCK_HORIZONTAL_PADDING: f32 = metrics::DOCK_PADDING;
 const DOCK_ITEM_SIZE: f32 = metrics::DOCK_ICON;
 const DOCK_ITEM_GAP: f32 = metrics::DOCK_GAP;
 const DOCK_ICON_SIZE: f32 = metrics::DOCK_ICON;
-const DOCK_ICON_MAX_SIZE: f32 = DOCK_ICON_SIZE + 16.0;
+const DOCK_ICON_MAX_SIZE: f32 = DOCK_ICON_SIZE + UiSpacing::DEFAULT.large;
 use viewkit::theme::desktop_metrics::REVEAL_EDGE as DOCK_REVEAL_EDGE;
 const NATIVE_OVERLAP_CACHE_INTERVAL: Duration = Duration::from_millis(50);
 use viewkit::theme::desktop_metrics::WINDOW_EFFECT_EXTENT;
@@ -298,7 +300,7 @@ where
     }
 
     fn animation_damage(bounds: Rect) -> Rect {
-        let height = 190.0_f32.min(bounds.size.height);
+        let height = ui_size::REVEAL_HEIGHT.min(bounds.size.height);
         Rect::new(
             bounds.origin.x,
             bounds.origin.y + bounds.size.height - height,
@@ -848,7 +850,7 @@ where
             .base_dock_rect(bounds)
             .filter(|_| amount > 0.001)
             .map(|mut dock| {
-                dock.origin.y += (1.0 - amount) * (DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + 8.0);
+                dock.origin.y += (1.0 - amount) * (DOCK_HEIGHT + DOCK_BOTTOM_MARGIN + UiSpacing::DEFAULT.small);
                 dock
             });
         // Input and the compositor's region must use the same animation sample.
@@ -885,7 +887,7 @@ where
         let material = DockMaterial::for_theme(context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(
-                material.background.with_alpha(191),
+                material.background.with_alpha(viewkit::theme::component_metrics::opacity::DOCK_BACKGROUND),
             ))
             .radius(if self.windows.with(|windows| windows.dock_always_visible) {
                 CornerRadius::None
@@ -924,7 +926,7 @@ where
                     0.7 + 0.3 * visual.influence
                 };
                 let opacity = hover.alpha as f32 * strength;
-                let halo = icon.expanded(3.0);
+                let halo = icon.expanded(ui_size::HALO);
 
                 Rectangle::new()
                     .color(RectangleColor::Custom(hover.with_alpha(opacity as u8)))

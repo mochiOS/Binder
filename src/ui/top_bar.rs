@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::status as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use super::{
     control_center::ControlCenterInteraction,
     desktop_metrics as metrics,
@@ -94,9 +96,9 @@ pub(crate) fn view(
             button = button.content(StatusIcon(
                 item.symbol,
                 if item.action == ItemAction::ShowBattery {
-                    28.0
+                    ui_size::LARGE_ICON
                 } else {
-                    20.0
+                    ui_size::ICON
                 },
                 palette.clone(),
             ));
@@ -199,17 +201,17 @@ struct StatusLayout {
 }
 fn logo_frame(bounds: Rect) -> Rect {
     Rect::new(
-        bounds.origin.x + metrics::LOGO_INSET - 10.0,
-        bounds.origin.y + metrics::LOGO_INSET - 10.0,
-        44.0,
-        44.0,
+        bounds.origin.x + metrics::LOGO_INSET - ui_size::LOGO_SLOP,
+        bounds.origin.y + metrics::LOGO_INSET - ui_size::LOGO_SLOP,
+        ui_size::LOGO_TARGET,
+        ui_size::LOGO_TARGET,
     )
 }
 fn entry_width(item: &Item, input_width: f32) -> f32 {
     match item.action {
         ItemAction::ToggleInput => input_width,
-        ItemAction::ShowBattery => 32.0,
-        _ => 24.0,
+        ItemAction::ShowBattery => ui_size::BATTERY_WIDTH,
+        _ => ui_size::ITEM_WIDTH,
     }
 }
 fn hit_frame(item: &Item, frame: Rect) -> Rect {
@@ -265,8 +267,8 @@ impl SystemBar {
         self.hovered.get()
     }
     pub(crate) fn regions(&self, bounds: Rect) -> [Rect; 2] {
-        let left = 64.0_f32.min(bounds.size.width);
-        let x = (self.resolved_frames(bounds).pill.origin.x - 8.0).max(bounds.origin.x + left);
+        let left = ui_size::TITLE_LEFT.min(bounds.size.width);
+        let x = (self.resolved_frames(bounds).pill.origin.x - UiSpacing::DEFAULT.small).max(bounds.origin.x + left);
         [
             Rect::new(bounds.origin.x, bounds.origin.y, left, bounds.size.height),
             Rect::new(
@@ -322,7 +324,7 @@ impl SystemBar {
         let preferences = self.preferences.borrow();
         let ordered =
             preferences.ordered_ids(self.entries.iter().map(|entry| entry.item.id.as_str()));
-        let maximum = (bounds.size.width - metrics::CHROME_RIGHT - 70.0).max(0.0);
+        let maximum = (bounds.size.width - metrics::CHROME_RIGHT - ui_size::TITLE_RESERVE).max(0.0);
         let date_width = self
             .clock_width
             .get()
@@ -350,12 +352,12 @@ impl SystemBar {
                 continue;
             }
             entries.push((index, Rect::new(cursor, 0.0, width, metrics::STATUS_HEIGHT)));
-            cursor += width + 8.0;
+            cursor += width + UiSpacing::DEFAULT.small;
         }
         let width = if entries.is_empty() {
             (content_start + metrics::STATUS_MENU_SPACE).min(maximum)
         } else {
-            cursor - 8.0 + metrics::STATUS_MENU_SPACE
+            cursor - UiSpacing::DEFAULT.small + metrics::STATUS_MENU_SPACE
         };
         let pill = Rect::new(
             bounds.origin.x + bounds.size.width - metrics::CHROME_RIGHT - width,

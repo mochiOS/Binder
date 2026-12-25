@@ -1,3 +1,4 @@
+use viewkit::theme::component_metrics::damage as ui_size;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -216,7 +217,7 @@ impl View for LaunchFailureView {
             }
         ) {
             self.windows.update(|desktop| desktop.close(self.window_id));
-            context.request_redraw_in(bounds.expanded(24.0));
+            context.request_redraw_in(bounds.expanded(ui_size::DIALOG_MARGIN));
             return EventResult::Consumed;
         }
         self.dialog(context.theme())

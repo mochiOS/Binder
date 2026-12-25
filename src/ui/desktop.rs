@@ -1,3 +1,4 @@
+use viewkit::theme::component_metrics::dock as ui_size;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -304,9 +305,9 @@ impl<C: View> View for PointerTracker<C> {
             if previous != next {
                 let dock_zone = Rect::new(
                     bounds.origin.x,
-                    bounds.origin.y + (bounds.size.height - 190.0).max(0.0),
+                    bounds.origin.y + (bounds.size.height - ui_size::REVEAL_HEIGHT).max(0.0),
                     bounds.size.width,
-                    bounds.size.height.min(190.0),
+                    bounds.size.height.min(ui_size::REVEAL_HEIGHT),
                 );
                 if previous.is_some_and(|point| dock_zone.contains(point))
                     || next.is_some_and(|point| dock_zone.contains(point))

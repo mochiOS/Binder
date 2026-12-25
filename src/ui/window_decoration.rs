@@ -1,3 +1,4 @@
+use viewkit::theme::component_metrics::window as ui_size;
 use std::sync::OnceLock;
 
 use crate::window::{WindowControl, WindowInteraction};
@@ -98,7 +99,7 @@ impl WindowDecoration {
             .paint(face, context);
 
         let icon_size = if context.theme.prominent_window_controls {
-            24.0
+            ui_size::CONTROL_SIZE
         } else {
             metrics::CONTROL_ICON_SIZE as f32
         };

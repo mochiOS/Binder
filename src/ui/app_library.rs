@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::launcher as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::desktop_metrics::app_library::{OPEN_SLIDE, PANEL_WIDTH, PANEL_HEIGHT, PANEL_PADDING, APP_LIST_WIDTH, APP_ROW_HEIGHT, APP_ROW_ICON_SIZE, PINNED_ITEM_HEIGHT, PINNED_ICON_SIZE, HEADER_HEIGHT, MENU_WIDTH, MENU_HEIGHT, SECTION_HEIGHT};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -52,7 +54,7 @@ impl Pane {
         let left = APP_LIST_WIDTH.min(inner * 0.42);
         let offset = if pinned { left + PANEL_PADDING } else { 0.0 };
         let width = if pinned { (inner - offset).max(0.0) } else { left };
-        let columns = if pinned { PINNED_COLUMNS.min((width / 100.0) as usize).max(1) } else { 1 };
+        let columns = if pinned { PINNED_COLUMNS.min((width / ui_size::MIN_COLUMN) as usize).max(1) } else { 1 };
         let row = if pinned { PINNED_ITEM_HEIGHT } else { APP_ROW_HEIGHT };
         let height = (panel.size.height - HEADER_HEIGHT - SECTION_HEIGHT - PANEL_PADDING).max(0.0);
         let rect = Rect::new(panel.origin.x + PANEL_PADDING + offset,
@@ -73,7 +75,7 @@ impl Pane {
             .take(self.rows() * self.columns).enumerate().map(move |(i, index)| {
                 (index, Rect::new(self.rect.origin.x + (i % self.columns) as f32 * width,
                     self.rect.origin.y + (i / self.columns) as f32 * self.row,
-                    (width - 4.0).max(0.0), (self.row - 4.0).min(self.rect.size.height)))
+                    (width - UiSpacing::DEFAULT.extra_small).max(0.0), (self.row - UiSpacing::DEFAULT.extra_small).min(self.rect.size.height)))
             })
     }
 }
@@ -264,7 +266,7 @@ where
     fn panel_rect(bounds: Rect) -> Rect {
         use super::desktop_metrics as metrics;
         let margin = metrics::DOCK_SIDE_MARGIN;
-        let bottom = metrics::DOCK_BOTTOM + metrics::DOCK_HEIGHT + 8.0;
+        let bottom = metrics::DOCK_BOTTOM + metrics::DOCK_HEIGHT + UiSpacing::DEFAULT.small;
         let width = PANEL_WIDTH.min((bounds.size.width - margin * 2.0).max(0.0));
         let height = PANEL_HEIGHT.min((bounds.size.height - bottom - metrics::SYSTEM_HEIGHT).max(0.0));
         Rect::new(bounds.origin.x + margin, bounds.origin.y + bounds.size.height - bottom - height,
@@ -283,7 +285,7 @@ where
             context.theme,
             context.typography.style(TextRole::Body).line_height,
             context.text_measurer.font_scale(),
-        ).min(HEADER_HEIGHT - 8.0);
+        ).min(HEADER_HEIGHT - UiSpacing::DEFAULT.small);
         Rect::new(
             panel.origin.x + PANEL_PADDING,
             panel.origin.y + (HEADER_HEIGHT - height) * 0.5,
@@ -314,7 +316,7 @@ where
     }
 
     fn hit_index(&self, panel: Rect, position: Point) -> Option<Entry> {
-        if position.y > panel.origin.y + panel.size.height - self.interaction.painted_offset.get() + 8.0 {
+        if position.y > panel.origin.y + panel.size.height - self.interaction.painted_offset.get() + UiSpacing::DEFAULT.small {
             return None;
         }
         for pinned in [false, true] {
@@ -459,8 +461,8 @@ where
     }
 
     fn primary_target(&self, panel: Rect, position: Point) -> PrimaryTarget {
-        if position.y > panel.origin.y + panel.size.height - self.interaction.painted_offset.get() + 8.0
-            || !panel.contains_rounded(22.0, position) {
+        if position.y > panel.origin.y + panel.size.height - self.interaction.painted_offset.get() + UiSpacing::DEFAULT.small
+            || !panel.contains_rounded(ui_size::PANEL_RADIUS, position) {
             return PrimaryTarget::Backdrop;
         }
         self.hit_index(panel, position)
@@ -518,7 +520,7 @@ where
         if phase == TouchPhase::Moved
             && let Some((start, pinned, first)) = self.interaction.swipe.get() {
             let dy = start.y - position.y;
-            if dy.abs() >= 8.0 || matches!(target, PrimaryTarget::Blank) {
+            if dy.abs() >= UiSpacing::DEFAULT.small || matches!(target, PrimaryTarget::Blank) {
                 let row = if pinned { PINNED_ITEM_HEIGHT } else { APP_ROW_HEIGHT };
                 self.interaction.scroll[pinned as usize].set(first.saturating_add_signed((dy / row).round() as isize));
                 *touch = Some((id, PrimaryTarget::Blank));
@@ -610,9 +612,9 @@ where
         if offset > 0.0 {
             let bottom = panel.origin.y + panel.size.height;
             let clip = Rect::new(bounds.origin.x, bounds.origin.y, bounds.size.width,
-                (bottom + 8.0 - bounds.origin.y).max(0.0));
+                (bottom + UiSpacing::DEFAULT.small - bounds.origin.y).max(0.0));
             context.display_list.push(viewkit::draw_command::DrawCommand::PushClip { rect: clip });
-            context.request_redraw_in_at(panel.expanded(40.0), now + Duration::from_millis(8));
+            context.request_redraw_in_at(panel.expanded(ui_size::REDRAW_MARGIN), now + Duration::from_millis(8));
             panel.origin.y += offset;
         } else {
             self.interaction.opening_since.set(None);
@@ -638,16 +640,16 @@ where
             let label = if pinned { self.language.text("Pinned", "ピン留め") }
                 else { self.language.text("Applications", "アプリケーション") };
             Text::styled(label, TextRole::TitleSmall).single_line(true).center_visible_ink(true)
-                .paint(Rect::new(area.origin.x + 6.0, area.origin.y - SECTION_HEIGHT,
-                    (area.size.width - 12.0).max(0.0), SECTION_HEIGHT), context);
+                .paint(Rect::new(area.origin.x + ui_size::LABEL_INSET, area.origin.y - SECTION_HEIGHT,
+                    (area.size.width - UiSpacing::DEFAULT.medium).max(0.0), SECTION_HEIGHT), context);
             context.display_list.push(viewkit::draw_command::DrawCommand::PushClip { rect: area });
             if ids.is_empty() {
                 let empty = if pinned && self.interaction.search.value().trim().is_empty() {
                     self.language.text("Right-click an app to pin it", "アプリを右クリックして固定")
                 } else { self.language.text("No applications found", "アプリケーションが見つかりません") };
                 Text::styled(empty, TextRole::Caption).color(context.theme.shell.tertiary_text)
-                    .paint(Rect::new(area.origin.x + 6.0, area.origin.y + 8.0,
-                        (area.size.width - 12.0).max(0.0), 48.0), context);
+                    .paint(Rect::new(area.origin.x + ui_size::LABEL_INSET, area.origin.y + UiSpacing::DEFAULT.small,
+                        (area.size.width - UiSpacing::DEFAULT.medium).max(0.0), UiSpacing::DEFAULT.huge), context);
             }
             for (index, item) in pane.items(&ids) {
                 let app = &apps[index];
@@ -662,7 +664,7 @@ where
                         self.interaction.hovered.get() == Some(entry) || self.interaction.pressed.get() == Some(entry);
                     Rectangle::new()
                         .color(RectangleColor::Custom(context.theme.shell.item_enabled))
-                        .radius(CornerRadius::Custom(if pinned { 14.0 } else { 8.0 }))
+                        .radius(CornerRadius::Custom(if pinned { ui_size::PINNED_RADIUS } else { UiSpacing::DEFAULT.small }))
                         .border(if focus_ring {
                             let tokens = context.theme.button;
                             BorderStyle::custom(tokens.focus_ring, tokens.focus_ring_width)
@@ -676,7 +678,7 @@ where
                 {
                     Rectangle::new()
                         .color(RectangleColor::Custom(context.theme.shell.item_hover))
-                        .radius(CornerRadius::Custom(if pinned { 14.0 } else { 8.0 }))
+                        .radius(CornerRadius::Custom(if pinned { ui_size::PINNED_RADIUS } else { UiSpacing::DEFAULT.small }))
                         .paint(item, context);
                 }
                 let size = if pinned { PINNED_ICON_SIZE } else { APP_ROW_ICON_SIZE };
@@ -685,11 +687,11 @@ where
                 let w = item.size.width;
                 let h = item.size.height;
                 let (icon, label) = if pinned {
-                    (Rect::new(x + (w - size) * 0.5, y + 10.0, size, size),
-                     Rect::new(x + 4.0, y + 54.0, (w - 8.0).max(0.0), 30.0))
+                    (Rect::new(x + (w - size) * 0.5, y + ui_size::ICON_TOP, size, size),
+                     Rect::new(x + UiSpacing::DEFAULT.extra_small, y + ui_size::LABEL_TOP, (w - UiSpacing::DEFAULT.small).max(0.0), ui_size::LABEL_HEIGHT))
                 } else {
-                    (Rect::new(x + 6.0, y + (h - size) * 0.5, size, size),
-                     Rect::new(x + 40.0, y, (w - 44.0).max(0.0), h))
+                    (Rect::new(x + ui_size::LABEL_INSET, y + (h - size) * 0.5, size, size),
+                     Rect::new(x + ui_size::LABEL_LEFT, y, (w - ui_size::LABEL_RESERVED).max(0.0), h))
                 };
                 self.paint_icon(app, icon, context);
                 let text = Text::styled(app.name.clone(), if pinned { TextRole::Caption } else { TextRole::Body })
@@ -702,8 +704,8 @@ where
                 let unit = area.size.height / total as f32;
                 Rectangle::new().color(RectangleColor::Custom(context.theme.shell.field_border))
                     .radius(CornerRadius::Full)
-                    .paint(Rect::new(area.origin.x + area.size.width - 3.0,
-                        area.origin.y + unit * pane.first as f32, 3.0, unit * pane.rows() as f32), context);
+                    .paint(Rect::new(area.origin.x + area.size.width - ui_size::SCROLLBAR,
+                        area.origin.y + unit * pane.first as f32, ui_size::SCROLLBAR, unit * pane.rows() as f32), context);
             }
             context.display_list.push(viewkit::draw_command::DrawCommand::PopClip);
         }
@@ -950,7 +952,7 @@ where
             }
             ViewEvent::Scroll {
                 position, delta_y, ..
-            } if panel.contains_rounded(22.0, *position) && *delta_y != 0.0 => {
+            } if panel.contains_rounded(ui_size::PANEL_RADIUS, *position) && *delta_y != 0.0 => {
                 for pinned in [false, true] {
                     let pane = self.pane(panel, pinned, self.indices(pinned).len());
                     if pane.rect.contains(*position) {

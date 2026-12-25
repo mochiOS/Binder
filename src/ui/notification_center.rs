@@ -1,3 +1,5 @@
+use viewkit::theme::component_metrics::inbox as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::desktop_metrics::notification_center::{PANEL_WIDTH, PANEL_TOP, PANEL_MARGIN, PANEL_PADDING, HEADER_HEIGHT, ROW_HEIGHT};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -374,7 +376,7 @@ impl<C: View> NotificationCenterLayer<C> {
     }
 
     fn panel(bounds: Rect) -> Rect {
-        let height = (bounds.size.height - PANEL_TOP - PANEL_MARGIN).clamp(0.0, 620.0);
+        let height = (bounds.size.height - PANEL_TOP - PANEL_MARGIN).clamp(0.0, ui_size::PANEL_MAX_HEIGHT);
         let width = PANEL_WIDTH.min((bounds.size.width - PANEL_MARGIN * 2.0).max(0.0));
         Rect::new(
             bounds.origin.x + (bounds.size.width - width - PANEL_MARGIN).max(0.0),
@@ -433,10 +435,10 @@ impl<C: View> NotificationCenterLayer<C> {
             );
         }
         Rect::new(
-            panel.origin.x + panel.size.width - 92.0,
-            panel.origin.y + 10.0,
-            72.0,
-            28.0,
+            panel.origin.x + panel.size.width - ui_size::CLEAR_INSET,
+            panel.origin.y + ui_size::HEADER_INSET,
+            ui_size::CLEAR_WIDTH,
+            ui_size::CLEAR_HEIGHT,
         )
     }
 
@@ -580,7 +582,7 @@ impl<C: View> NotificationCenterLayer<C> {
                     .content(Icon::new(SymbolName::X).size(if self.is_tablet() {
                         Theme::current().layout.compact_icon_size
                     } else {
-                        10.0
+                        ui_size::HEADER_INSET
                     }));
                 (hit, self.remove_rect(row), button)
             }
@@ -622,10 +624,10 @@ impl<C: View> NotificationCenterLayer<C> {
             );
         }
         Rect::new(
-            row.origin.x + row.size.width - 32.0,
-            row.origin.y + 8.0,
-            24.0,
-            24.0,
+            row.origin.x + row.size.width - UiSpacing::DEFAULT.double_extra_large,
+            row.origin.y + UiSpacing::DEFAULT.small,
+            UiSpacing::DEFAULT.extra_large,
+            UiSpacing::DEFAULT.extra_large,
         )
     }
 
@@ -706,12 +708,12 @@ impl<C: View> NotificationCenterLayer<C> {
         let inset = if self.is_tablet() {
             theme.spacing.medium
         } else {
-            12.0
+            UiSpacing::DEFAULT.medium
         };
         let icon_size = if self.is_tablet() {
             theme.layout.avatar_size
         } else {
-            38.0
+            ui_size::ARTWORK
         };
         let icon_bounds = Rect::new(
             row.origin.x + inset,
@@ -722,24 +724,24 @@ impl<C: View> NotificationCenterLayer<C> {
         let text_x = if self.is_tablet() {
             icon_bounds.origin.x + icon_size + theme.spacing.small
         } else {
-            row.origin.x + 60.0
+            row.origin.x + ui_size::CONTENT_LEFT
         };
-        let header_top = if self.is_tablet() { inset } else { 8.0 };
+        let header_top = if self.is_tablet() { inset } else { UiSpacing::DEFAULT.small };
         let title_top = if self.is_tablet() {
             header_top + theme.typography.caption.line_height + theme.spacing.extra_small
         } else {
-            29.0
+            ui_size::TITLE_TOP
         };
         let body_top = if self.is_tablet() {
             title_top + theme.typography.label.line_height + theme.spacing.extra_small
         } else {
-            52.0
+            ui_size::BODY_TOP
         };
         let text_width = (row.origin.x + row.size.width - inset - text_x).max(0.0);
         let timestamp_right = if self.is_tablet() {
             self.remove_rect(row).origin.x
         } else {
-            row.origin.x + row.size.width - 42.0
+            row.origin.x + row.size.width - ui_size::TIMESTAMP_INSET
         };
         if let Some(app) = app {
             self.icon_cache.paint(app, icon_bounds, context);
@@ -757,7 +759,7 @@ impl<C: View> NotificationCenterLayer<C> {
                 Rect::new(
                     text_x,
                     row.origin.y + header_top,
-                    (timestamp_right - 56.0 - theme.spacing.small - text_x).max(0.0),
+                    (timestamp_right - ui_size::TIMESTAMP_WIDTH - theme.spacing.small - text_x).max(0.0),
                     theme.typography.caption.line_height,
                 ),
                 context,
@@ -786,16 +788,16 @@ impl<C: View> NotificationCenterLayer<C> {
             .color(theme.shell.tertiary_text)
             .paint(
                 Rect::new(
-                    timestamp_right - 56.0,
+                    timestamp_right - ui_size::TIMESTAMP_WIDTH,
                     row.origin.y + header_top,
-                    56.0,
+                    ui_size::TIMESTAMP_WIDTH,
                     theme.typography.caption.line_height,
                 ),
                 context,
             );
         if !notification.read {
             Ellipse::new().color(RectangleColor::Accent).paint(
-                Rect::new(row.origin.x + 4.0, row.origin.y + 17.0, 4.0, 4.0),
+                Rect::new(row.origin.x + UiSpacing::DEFAULT.extra_small, row.origin.y + ui_size::UNREAD_TOP, UiSpacing::DEFAULT.extra_small, UiSpacing::DEFAULT.extra_small),
                 context,
             );
         }
@@ -828,7 +830,7 @@ impl<C: View> NotificationCenterLayer<C> {
                 if self.is_tablet() {
                     theme.typography.body.line_height * 2.0
                 } else {
-                    32.0
+                    UiSpacing::DEFAULT.double_extra_large
                 },
             ),
             context,
@@ -897,9 +899,9 @@ impl<C: View> NotificationCenterLayer<C> {
             .paint(
                 Rect::new(
                     text_x,
-                    card.origin.y + 10.0,
+                    card.origin.y + ui_size::HEADER_INSET,
                     text_width,
-                    19.0,
+                    ui_size::SOURCE_HEIGHT,
                 ),
                 context,
             );
@@ -909,9 +911,9 @@ impl<C: View> NotificationCenterLayer<C> {
             .paint(
                 Rect::new(
                     text_x,
-                    card.origin.y + 30.0,
+                    card.origin.y + ui_size::BANNER_TITLE_TOP,
                     text_width,
-                    22.0,
+                    ui_size::BANNER_TITLE_HEIGHT,
                 ),
                 context,
             );
@@ -920,9 +922,9 @@ impl<C: View> NotificationCenterLayer<C> {
             .paint(
                 Rect::new(
                     text_x,
-                    card.origin.y + 54.0,
+                    card.origin.y + ui_size::BANNER_BODY_TOP,
                     text_width,
-                    30.0,
+                    ui_size::BANNER_BODY_HEIGHT,
                 ),
                 context,
             );
@@ -1030,7 +1032,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                                     - theme.typography.title_small.line_height)
                                     * 0.5
                             } else {
-                                12.0
+                                UiSpacing::DEFAULT.medium
                             },
                         (panel.size.width - theme.controls.touch_height - theme.spacing.small)
                             .max(0.0),
@@ -1046,7 +1048,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
             let body = self.body_rect(panel);
             let center_y = body.origin.y + body.size.height * 0.35;
             let foreground = if self.is_tablet() {
-                Color::WHITE.with_alpha(210)
+                Color::WHITE.with_alpha(viewkit::theme::component_metrics::opacity::NOTIFICATION_LABEL)
             } else {
                 theme.shell.secondary_text
             };
@@ -1078,7 +1080,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                             panel.origin.y + panel.size.height * 0.48
                         },
                         panel.size.width,
-                        24.0,
+                        UiSpacing::DEFAULT.extra_large,
                     ),
                     context,
                 );

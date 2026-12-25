@@ -1,4 +1,5 @@
 //! One recognizer owns each contact from direction lock to release/cancel.
+use viewkit::theme::component_metrics::gestures as ui_size;
 use std::{
     collections::HashMap,
     time::{Duration, Instant},
@@ -162,7 +163,7 @@ impl Gestures {
             contact.velocity = Point::new(0.0, 0.0);
         }
         contact.last = point;
-        if (point.x - contact.hold_anchor.x).hypot(point.y - contact.hold_anchor.y) >= 6.0 {
+        if (point.x - contact.hold_anchor.x).hypot(point.y - contact.hold_anchor.y) >= ui_size::HOLD_RADIUS {
             contact.hold_anchor = point;
             contact.held_since = now;
         }
@@ -278,7 +279,7 @@ impl Gestures {
                 // Respect a reversal and a short deliberate upward flick. A
                 // distance threshold alone closes apps even while pulling back.
                 let projected = dy + contact.velocity.y * 0.18;
-                let home = dy < -SLOP && projected < -touch::HOME_DISTANCE && contact.velocity.y < 120.0;
+                let home = dy < -SLOP && projected < -touch::HOME_DISTANCE && contact.velocity.y < ui_size::HOME_VELOCITY_LIMIT;
                 Some(Action::FinishNavigation {
                     delta: dy,
                     velocity: contact.velocity.y,

@@ -1,4 +1,7 @@
 //! Logical-coordinate layout shared by painting and gesture hit testing.
+use viewkit::theme::component_metrics::opacity;
+use viewkit::theme::component_metrics::tablet as ui_size;
+use viewkit::theme::SpacingTokens as UiSpacing;
 use super::*;
 use viewkit::draw_command::{DrawCommand, PaintTransform};
 
@@ -80,7 +83,7 @@ impl NotificationSheetLayout {
 
 impl Geometry {
     pub(super) fn dock_icon(&self, index: usize, scroll: f32) -> Rect {
-        let size = (self.dock.size.width - self.gap).max(24.0);
+        let size = (self.dock.size.width - self.gap).max(UiSpacing::DEFAULT.extra_large);
         Rect::new(
             self.dock.origin.x + self.gap * 0.5,
             self.dock.origin.y + self.gap * 0.5 + index as f32 * self.dock_pitch - scroll,
@@ -111,17 +114,17 @@ impl Geometry {
         self
     }
     pub fn new(bounds: Rect, theme: &Theme, dock_count: usize) -> Self {
-        let gap = theme.spacing.large.max(12.0);
+        let gap = theme.spacing.large.max(UiSpacing::DEFAULT.medium);
         let status = theme.typography.label.line_height + gap;
-        let footer = theme.layout.control_height.max(44.0);
-        let available = (bounds.size.height - status - footer - gap * 2.0).max(44.0);
+        let footer = theme.layout.control_height.max(ui_size::TARGET);
+        let available = (bounds.size.height - status - footer - gap * 2.0).max(ui_size::TARGET);
         // Adapt the icon footprint to both axes. Theme controls give the lower
         // touch target; cell proportions provide the visual size on tablets.
         let row_pitch = available / model::ROWS as f32;
         let desired_columns =
             ((bounds.size.width / (theme.layout.control_height * 3.0)).floor() as u32 / 2 * 2)
                 .clamp(2, 6) as f32;
-        let icon = (row_pitch.min(bounds.size.width / (desired_columns + 1.0)) * 0.38).clamp(
+        let icon = (row_pitch.min(bounds.size.width / (desired_columns + 1.0)) * ui_size::ICON_RATIO).clamp(
             theme.layout.control_height,
             theme.layout.control_height * 3.0,
         );
@@ -138,12 +141,12 @@ impl Geometry {
         let canvas = Rect::new(
             bounds.origin.x + gap,
             bounds.origin.y + status + gap,
-            (bounds.size.width - dock_width - gap * 3.0).max(44.0),
+            (bounds.size.width - dock_width - gap * 3.0).max(ui_size::TARGET),
             available,
         );
         let columns = desired_columns;
         let pitch = canvas.size.width / columns;
-        let icon = icon.min(pitch * 0.72).min(row_pitch * 0.65).max(24.0);
+        let icon = icon.min(pitch * ui_size::ICON_WIDTH_LIMIT).min(row_pitch * ui_size::ICON_HEIGHT_LIMIT).max(UiSpacing::DEFAULT.extra_large);
         let edge = Rect::new(
             bounds.origin.x,
             bounds.origin.y + bounds.size.height - footer,
@@ -157,7 +160,7 @@ impl Geometry {
             (edit_height * 2.0).min(canvas.size.width),
             edit_height,
         );
-        let search_width = (bounds.size.width - gap * 4.0).clamp(44.0, 560.0);
+        let search_width = (bounds.size.width - gap * 4.0).clamp(ui_size::TARGET, ui_size::PANEL_WIDTH);
         let search = Rect::new(
             bounds.origin.x + (bounds.size.width - search_width) * 0.5,
             bounds.origin.y + status + gap + theme.typography.title_medium.line_height + gap,
@@ -210,20 +213,20 @@ impl Geometry {
     pub fn icon_rect(&self, cell: Rect) -> Rect {
         Rect::new(
             cell.origin.x + (cell.size.width - self.icon) * 0.5,
-            cell.origin.y + (cell.size.height - self.icon - 26.0).max(0.0) * 0.5,
+            cell.origin.y + (cell.size.height - self.icon - ui_size::CAPTION_RESERVED).max(0.0) * 0.5,
             self.icon,
             self.icon,
         )
     }
     pub fn card_pitch(&self) -> f32 {
-        (self.bounds.size.width * 0.56).max(220.0) + self.gap
+        (self.bounds.size.width * ui_size::CARD_WIDTH_RATIO).max(ui_size::CARD_MIN_WIDTH) + self.gap
     }
     pub fn card(&self, index: usize, scroll: f32) -> Rect {
         let width = self.card_pitch() - self.gap;
         let height = (width * self.application.size.height / self.application.size.width.max(1.0)
-            + 48.0)
-            .min(self.bounds.size.height * 0.72)
-            .max(120.0);
+            + UiSpacing::DEFAULT.huge)
+            .min(self.bounds.size.height * ui_size::CARD_HEIGHT_LIMIT)
+            .max(ui_size::PANEL_MIN_HEIGHT);
         Rect::new(
             self.bounds.origin.x
                 + (self.bounds.size.width - width) * 0.5
@@ -235,10 +238,10 @@ impl Geometry {
         )
     }
     pub fn drawer_cell(&self, index: usize, scroll: f32) -> Rect {
-        let width = (self.bounds.size.width - self.gap * 4.0).max(44.0);
+        let width = (self.bounds.size.width - self.gap * 4.0).max(ui_size::TARGET);
         let columns = (width / (self.icon + self.gap * 4.0)).floor().max(2.0) as usize;
         let pitch = width / columns as f32;
-        let row_height = self.icon + self.gap * 3.0 + 28.0;
+        let row_height = self.icon + self.gap * 3.0 + ui_size::CAPTION_HEIGHT;
         Rect::new(
             self.bounds.origin.x
                 + (self.bounds.size.width - width) * 0.5
@@ -254,11 +257,11 @@ impl Geometry {
     }
     pub fn folder(&self) -> Rect {
         let width = (self.bounds.size.width - self.gap * 4.0)
-            .min(560.0)
-            .max(44.0);
+            .min(ui_size::PANEL_WIDTH)
+            .max(ui_size::TARGET);
         let height = (self.bounds.size.height - self.gap * 8.0)
-            .min(440.0)
-            .max(120.0);
+            .min(ui_size::PANEL_HEIGHT)
+            .max(ui_size::PANEL_MIN_HEIGHT);
         Rect::new(
             self.bounds.origin.x + (self.bounds.size.width - width) * 0.5,
             self.bounds.origin.y + (self.bounds.size.height - height) * 0.5,
@@ -279,22 +282,22 @@ impl Geometry {
         let panel = self.folder();
         Rect::new(
             panel.origin.x + self.gap,
-            panel.origin.y + 52.0,
+            panel.origin.y + ui_size::HEADER_HEIGHT,
             panel.size.width - self.gap * 2.0,
-            (panel.size.height - 52.0 - self.gap).max(1.0),
+            (panel.size.height - ui_size::HEADER_HEIGHT - self.gap).max(1.0),
         )
     }
     pub fn folder_cell(&self, index: usize, scroll: f32) -> Rect {
         let panel = self.folder();
-        let columns = ((panel.size.width - self.gap * 2.0) / 100.0)
+        let columns = ((panel.size.width - self.gap * 2.0) / ui_size::COLUMN_WIDTH)
             .floor()
             .max(2.0) as usize;
         let pitch = (panel.size.width - self.gap * 2.0) / columns as f32;
         Rect::new(
             panel.origin.x + self.gap + (index % columns) as f32 * pitch,
-            panel.origin.y + 52.0 + (index / columns) as f32 * 112.0 - scroll,
+            panel.origin.y + ui_size::HEADER_HEIGHT + (index / columns) as f32 * ui_size::CELL_HEIGHT - scroll,
             pitch,
-            112.0,
+            ui_size::CELL_HEIGHT,
         )
     }
 }
@@ -360,7 +363,7 @@ impl TabletShell {
                 let cell = geometry.drawer_cell(index, state.app_scroll);
                 Rect::new(
                     cell.origin.x + (cell.size.width - geometry.icon) * 0.5,
-                    cell.origin.y + 8.0,
+                    cell.origin.y + UiSpacing::DEFAULT.small,
                     geometry.icon,
                     geometry.icon,
                 )
@@ -378,7 +381,7 @@ impl TabletShell {
                 let cell = geometry.folder_cell(index, scroll);
                 Rect::new(
                     cell.origin.x + (cell.size.width - geometry.icon) * 0.5,
-                    cell.origin.y + 8.0,
+                    cell.origin.y + UiSpacing::DEFAULT.small,
                     geometry.icon,
                     geometry.icon,
                 )
@@ -444,7 +447,7 @@ impl TabletShell {
         if let Some((pressed, feedback)) = &state.press
             && *pressed == bounds
         {
-            match feedback.sample(bounds, bounds.size.width * 0.3, Instant::now()) {
+            match feedback.sample(bounds, bounds.size.width * viewkit::theme::desktop_metrics::app_icon::RADIUS_RATIO, Instant::now()) {
                 ShapePressAppearance::StateLayer => {
                     self.icons.paint(app, bounds, context);
                     paint_icon_press_layer(bounds, context);
@@ -559,7 +562,7 @@ impl TabletShell {
         let surface = state.surface;
         if point.y < geometry.canvas.origin.y - geometry.gap {
             return Some(
-                if point.x > geometry.bounds.origin.x + geometry.bounds.size.width * 0.7 {
+                if point.x > geometry.bounds.origin.x + geometry.bounds.size.width * ui_size::CORNER_ZONE {
                     Hit::Controls
                 } else {
                     Hit::Notifications
@@ -622,10 +625,10 @@ impl TabletShell {
                 for (index, entry) in self.entries().iter().enumerate() {
                     let card = geometry.card(index, state.switch_scroll.value);
                     if Rect::new(
-                        card.origin.x + card.size.width - 44.0,
+                        card.origin.x + card.size.width - ui_size::TARGET,
                         card.origin.y,
-                        44.0,
-                        44.0,
+                        ui_size::TARGET,
+                        ui_size::TARGET,
                     )
                     .contains(point)
                     {
@@ -670,7 +673,7 @@ impl TabletShell {
     ) {
         let icon = Rect::new(
             cell.origin.x + (cell.size.width - icon_size) * 0.5,
-            cell.origin.y + 8.0,
+            cell.origin.y + UiSpacing::DEFAULT.small,
             icon_size,
             icon_size,
         );
@@ -680,10 +683,10 @@ impl TabletShell {
             .color(foreground)
             .paint(
                 Rect::new(
-                    cell.origin.x + 4.0,
-                    icon.origin.y + icon_size + 8.0,
-                    (cell.size.width - 8.0).max(1.0),
-                    28.0,
+                    cell.origin.x + UiSpacing::DEFAULT.extra_small,
+                    icon.origin.y + icon_size + UiSpacing::DEFAULT.small,
+                    (cell.size.width - UiSpacing::DEFAULT.small).max(1.0),
+                    ui_size::CAPTION_HEIGHT,
                 ),
                 context,
             );
@@ -713,9 +716,9 @@ impl TabletShell {
                             .paint(
                                 Rect::new(
                                     cell.origin.x,
-                                    icon.origin.y + icon.size.height + 8.0,
+                                    icon.origin.y + icon.size.height + UiSpacing::DEFAULT.small,
                                     cell.size.width,
-                                    28.0,
+                                    ui_size::CAPTION_HEIGHT,
                                 ),
                                 context,
                             );
@@ -723,22 +726,22 @@ impl TabletShell {
                 }
                 ItemKind::Folder { name, applications } => {
                     Rectangle::new()
-                        .color(RectangleColor::Custom(Color::WHITE.with_alpha(74)))
-                        .radius(CornerRadius::Custom(icon.size.width * 0.28))
+                        .color(RectangleColor::Custom(Color::WHITE.with_alpha(opacity::FOLDER)))
+                        .radius(CornerRadius::Custom(icon.size.width * ui_size::FOLDER_RADIUS_RATIO))
                         .paint(icon, context);
                     for (index, id) in applications.iter().take(4).enumerate() {
                         if let Some(app) = apps.iter().find(|app| &app.bundle_id == id) {
-                            let size = icon.size.width * 0.34;
-                            let inset = icon.size.width * 0.11;
+                            let size = icon.size.width * ui_size::FOLDER_ICON_RATIO;
+                            let inset = icon.size.width * ui_size::FOLDER_INSET_RATIO;
                             self.paint_icon(
                                 app,
                                 Rect::new(
                                     icon.origin.x
                                         + inset
-                                        + (index % 2) as f32 * icon.size.width * 0.44,
+                                        + (index % 2) as f32 * icon.size.width * ui_size::FOLDER_PITCH_RATIO,
                                     icon.origin.y
                                         + inset
-                                        + (index / 2) as f32 * icon.size.height * 0.44,
+                                        + (index / 2) as f32 * icon.size.height * ui_size::FOLDER_PITCH_RATIO,
                                     size,
                                     size,
                                 ),
@@ -752,9 +755,9 @@ impl TabletShell {
                         .paint(
                             Rect::new(
                                 cell.origin.x,
-                                icon.origin.y + icon.size.height + 8.0,
+                                icon.origin.y + icon.size.height + UiSpacing::DEFAULT.small,
                                 cell.size.width,
-                                28.0,
+                                ui_size::CAPTION_HEIGHT,
                             ),
                             context,
                         );
@@ -763,10 +766,10 @@ impl TabletShell {
             }
             if state.editing {
                 Rectangle::new()
-                    .color(RectangleColor::Custom(Color::WHITE.with_alpha(40)))
+                    .color(RectangleColor::Custom(Color::WHITE.with_alpha(opacity::PLACEHOLDER)))
                     .radius(CornerRadius::Full)
                     .paint(
-                        Rect::new(icon.origin.x - 4.0, icon.origin.y - 4.0, 12.0, 12.0),
+                        Rect::new(icon.origin.x - UiSpacing::DEFAULT.extra_small, icon.origin.y - UiSpacing::DEFAULT.extra_small, UiSpacing::DEFAULT.medium, UiSpacing::DEFAULT.medium),
                         context,
                     );
             }
@@ -788,7 +791,7 @@ impl TabletShell {
                     }
                     ItemKind::Folder { applications, .. } => {
                         Rectangle::new()
-                            .color(RectangleColor::Custom(Color::WHITE.with_alpha(74)))
+                            .color(RectangleColor::Custom(Color::WHITE.with_alpha(opacity::FOLDER)))
                             .radius(CornerRadius::Large)
                             .paint(icon, context);
                         for (index, bundle) in applications.iter().take(4).enumerate() {
@@ -797,13 +800,13 @@ impl TabletShell {
                                     app,
                                     Rect::new(
                                         icon.origin.x
-                                            + geometry.icon * 0.11
-                                            + (index % 2) as f32 * geometry.icon * 0.44,
+                                            + geometry.icon * ui_size::FOLDER_INSET_RATIO
+                                            + (index % 2) as f32 * geometry.icon * ui_size::FOLDER_PITCH_RATIO,
                                         icon.origin.y
-                                            + geometry.icon * 0.11
-                                            + (index / 2) as f32 * geometry.icon * 0.44,
-                                        geometry.icon * 0.34,
-                                        geometry.icon * 0.34,
+                                            + geometry.icon * ui_size::FOLDER_INSET_RATIO
+                                            + (index / 2) as f32 * geometry.icon * ui_size::FOLDER_PITCH_RATIO,
+                                        geometry.icon * ui_size::FOLDER_ICON_RATIO,
+                                        geometry.icon * ui_size::FOLDER_ICON_RATIO,
                                     ),
                                     context,
                                 );
@@ -825,7 +828,7 @@ impl TabletShell {
         let first = (selected.floor() as usize)
             .saturating_sub(shown / 2)
             .min(count.saturating_sub(shown));
-        let dot = 7.0;
+        let dot = ui_size::DOT_SIZE;
         let gap = context.theme.spacing.small;
         let width = shown as f32 * (dot + gap) - gap;
         for local in 0..shown {
@@ -834,14 +837,14 @@ impl TabletShell {
             Rectangle::new()
                 .radius(CornerRadius::Full)
                 .color(RectangleColor::Custom(
-                    Color::WHITE.with_alpha((100.0 + 155.0 * proximity) as u8),
+                    Color::WHITE.with_alpha((opacity::EDGE_IDLE + (255.0 - opacity::EDGE_IDLE) * proximity) as u8),
                 ))
                 .paint(
                     Rect::new(
                         geometry.bounds.origin.x
                             + (geometry.bounds.size.width - width) * 0.5
                             + local as f32 * (dot + gap),
-                        geometry.edge.origin.y - 18.0,
+                        geometry.edge.origin.y - ui_size::EDGE_GAP,
                         dot,
                         dot,
                     ),
@@ -884,10 +887,10 @@ impl TabletShell {
                     .radius(CornerRadius::Full)
                     .paint(
                         Rect::new(
-                            icon.origin.x - 5.0,
+                            icon.origin.x - ui_size::BADGE_INSET,
                             icon.origin.y + size * 0.5 - 2.0,
-                            4.0,
-                            4.0,
+                            UiSpacing::DEFAULT.extra_small,
+                            UiSpacing::DEFAULT.extra_small,
                         ),
                         context,
                     );
@@ -917,7 +920,7 @@ impl TabletShell {
                     geometry.bounds.origin.x,
                     geometry.application.origin.y + geometry.gap,
                     geometry.bounds.size.width,
-                    36.0,
+                    ui_size::ICON_PITCH,
                 ),
                 context,
             );
@@ -936,7 +939,7 @@ impl TabletShell {
                 self.paint_app(
                     &apps[*app],
                     cell,
-                    geometry.icon.min(cell.size.width * 0.6),
+                    geometry.icon.min(cell.size.width * ui_size::CELL_ICON_LIMIT),
                     context.theme.shell.primary_text,
                     context,
                 );
@@ -987,34 +990,34 @@ impl TabletShell {
                 .paint(card, context);
             let icon = Rect::new(
                 card.origin.x + geometry.gap,
-                card.origin.y + 8.0,
-                28.0,
-                28.0,
+                card.origin.y + UiSpacing::DEFAULT.small,
+                ui_size::CARD_ACTION_SIZE,
+                ui_size::CARD_ACTION_SIZE,
             );
             self.paint_icon(&entry.app, icon, context);
             Text::styled(&entry.app.name, TextRole::Label).paint(
                 Rect::new(
-                    icon.origin.x + 36.0,
-                    icon.origin.y + 4.0,
-                    (card.size.width - 100.0).max(1.0),
-                    28.0,
+                    icon.origin.x + ui_size::ICON_PITCH,
+                    icon.origin.y + UiSpacing::DEFAULT.extra_small,
+                    (card.size.width - ui_size::CARD_TITLE_RESERVED).max(1.0),
+                    ui_size::CARD_ACTION_SIZE,
                 ),
                 context,
             );
             Icon::new(SymbolName::X).size(context.theme.layout.compact_icon_size).paint(
                 Rect::new(
-                    card.origin.x + card.size.width - 36.0,
-                    card.origin.y + 8.0,
-                    28.0,
-                    28.0,
+                    card.origin.x + card.size.width - ui_size::ICON_PITCH,
+                    card.origin.y + UiSpacing::DEFAULT.small,
+                    ui_size::CARD_ACTION_SIZE,
+                    ui_size::CARD_ACTION_SIZE,
                 ),
                 context,
             );
             let preview = Rect::new(
-                card.origin.x + 8.0 * amount,
-                card.origin.y + 48.0 * amount,
-                (card.size.width - 16.0 * amount).max(1.0),
-                (card.size.height - 56.0 * amount).max(1.0),
+                card.origin.x + UiSpacing::DEFAULT.small * amount,
+                card.origin.y + UiSpacing::DEFAULT.huge * amount,
+                (card.size.width - UiSpacing::DEFAULT.large * amount).max(1.0),
+                (card.size.height - ui_size::PREVIEW_RESERVED * amount).max(1.0),
             );
             if let Some(window) = self.resources.windows.with(|desktop| {
                 desktop
@@ -1045,7 +1048,7 @@ impl TabletShell {
                 }
                 context.display_list.push(DrawCommand::PushRoundedClip {
                     rect: preview,
-                    radius: 12.0,
+                    radius: ui_size::CARD_RADIUS,
                 });
                 let content = self.content(&window);
                 let scale = (preview.size.width / geometry.application.size.width.max(1.0))
@@ -1102,9 +1105,9 @@ impl TabletShell {
             .paint(
                 Rect::new(
                     panel.origin.x,
-                    panel.origin.y + 12.0,
+                    panel.origin.y + UiSpacing::DEFAULT.medium,
                     panel.size.width,
-                    32.0,
+                    UiSpacing::DEFAULT.double_extra_large,
                 ),
                 context,
             );
@@ -1120,7 +1123,7 @@ impl TabletShell {
                     geometry.folder_cell(index, scroll),
                     geometry
                         .icon
-                        .min(geometry.folder_cell(index, scroll).size.width * 0.6),
+                        .min(geometry.folder_cell(index, scroll).size.width * ui_size::CELL_ICON_LIMIT),
                     context.theme.shell.primary_text,
                     context,
                 );
@@ -1222,7 +1225,7 @@ impl TabletShell {
         if !matches!(surface, Surface::Home | Surface::Application) && amount > 0.0 {
             Rectangle::new()
                 .color(RectangleColor::Custom(
-                    Color::BLACK.with_alpha((90.0 * amount) as u8),
+                    Color::BLACK.with_alpha((opacity::BACKDROP * amount) as u8),
                 ))
                 .paint(geometry.bounds, context);
             let travel = (1.0 - amount) * surface.sheet_travel(geometry.bounds.size.height);
@@ -1255,7 +1258,7 @@ impl TabletShell {
                             .paint(layout.time, context);
                         Text::styled(clock.date, TextRole::Label)
                             .alignment(TextAlignment::Center)
-                            .color(Color::WHITE.with_alpha(220))
+                            .color(Color::WHITE.with_alpha(opacity::STATUS_TEXT))
                             .paint(layout.date, context);
                         self.notifications.paint(layout.list, context);
                         self.notification_settings_button()
@@ -1285,9 +1288,9 @@ impl TabletShell {
             .paint(
                 Rect::new(
                     geometry.bounds.origin.x + geometry.gap,
-                    geometry.bounds.origin.y + 12.0,
-                    320.0,
-                    24.0,
+                    geometry.bounds.origin.y + UiSpacing::DEFAULT.medium,
+                    ui_size::CLOCK_WIDTH,
+                    UiSpacing::DEFAULT.extra_large,
                 ),
                 context,
             );
@@ -1298,7 +1301,7 @@ impl TabletShell {
                 .size(context.theme.layout.stepper_icon_size)
                 .color(foreground)
                 .paint(
-                    Rect::new(right - 64.0, geometry.bounds.origin.y + 10.0, 28.0, 24.0),
+                    Rect::new(right - UiSpacing::DEFAULT.giant, geometry.bounds.origin.y + ui_size::STATUS_TOP, ui_size::CARD_ACTION_SIZE, UiSpacing::DEFAULT.extra_large),
                     context,
                 );
         }
@@ -1307,7 +1310,7 @@ impl TabletShell {
                 .size(context.theme.layout.control_icon_size)
                 .color(foreground)
                 .paint(
-                    Rect::new(right - 24.0, geometry.bounds.origin.y + 10.0, 24.0, 24.0),
+                    Rect::new(right - UiSpacing::DEFAULT.extra_large, geometry.bounds.origin.y + ui_size::STATUS_TOP, UiSpacing::DEFAULT.extra_large, UiSpacing::DEFAULT.extra_large),
                     context,
                 );
         }
@@ -1321,7 +1324,7 @@ impl TabletShell {
                 context,
             );
         }
-        let width = (geometry.bounds.size.width * 0.22).clamp(112.0, 280.0);
+        let width = (geometry.bounds.size.width * ui_size::HANDLE_FRACTION).clamp(ui_size::HANDLE_MIN_WIDTH, ui_size::HANDLE_MAX_WIDTH);
         let navigation_amount = self.state.borrow().navigation_bar.amount(amount);
         if navigation_amount > 0.001 {
             let navigation_color = viewkit::animation::interpolate(
@@ -1329,11 +1332,11 @@ impl TabletShell {
                 context.theme.shell.primary_text,
                 progress * (1.0 - amount),
             );
-            let height = 5.0;
+            let height = ui_size::HANDLE_HEIGHT;
             let bottom = geometry.edge.origin.y + geometry.edge.size.height;
             Rectangle::new()
                 .color(RectangleColor::Custom(
-                    navigation_color.with_alpha((190.0 * navigation_amount) as u8),
+                    navigation_color.with_alpha((opacity::NAVIGATION * navigation_amount) as u8),
                 ))
                 .radius(CornerRadius::Full)
                 .paint(
@@ -1353,9 +1356,9 @@ impl TabletShell {
                 .paint(
                     Rect::new(
                         geometry.bounds.origin.x,
-                        geometry.edge.origin.y - 60.0,
+                        geometry.edge.origin.y - ui_size::HINT_BOTTOM,
                         geometry.bounds.size.width,
-                        32.0,
+                        UiSpacing::DEFAULT.double_extra_large,
                     ),
                     context,
                 );
@@ -1363,7 +1366,7 @@ impl TabletShell {
         let mut state = self.state.borrow_mut();
         if let Some((bounds, feedback)) = &state.press
             && let ShapePressAppearance::Scale { animating, .. } =
-                feedback.sample(*bounds, 12.0, Instant::now())
+                feedback.sample(*bounds, ui_size::CARD_RADIUS, Instant::now())
         {
             if animating {
                 context.request_redraw_at(Instant::now() + std::time::Duration::from_millis(16));
