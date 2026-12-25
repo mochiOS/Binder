@@ -945,7 +945,7 @@ where
                 Self::paint_running_indicator(
                     dock,
                     icon,
-                    Color::rgb(32, 32, 32),
+                    viewkit::theme::desktop_metrics::DOCK_RUNNING_INDICATOR,
                     context,
                 );
             }

@@ -178,7 +178,7 @@ impl Default for ChromePalette {
     fn default() -> Self {
         Self {
             foreground: metrics::SYSTEM_FOREGROUND,
-            background: Color::rgba(255, 255, 255, 64),
+            background: viewkit::theme::desktop_metrics::SYSTEM_BACKGROUND,
         }
     }
 }

@@ -175,7 +175,7 @@ impl App for BinderApp {
 
     fn window(&self) -> WindowOptions {
         #[cfg(not(target_os = "linux"))]
-        let options = WindowOptions::new("Binder").size(1280.0, 800.0);
+        let options = WindowOptions::new("Binder").size_profile(viewkit::app::WindowProfile::Desktop);
         #[cfg(target_os = "linux")]
         {
             let title = match self.shell_mode {
@@ -185,7 +185,7 @@ impl App for BinderApp {
                 crate::shell::ShellMode::Tablet => "Binder - Tablet",
             };
             WindowOptions::new(title)
-                .size(1280.0, 800.0)
+                .size_profile(viewkit::app::WindowProfile::Desktop)
                 .resizable(true)
                 .fullscreen(self.shell_mode == crate::shell::ShellMode::Tablet)
         }

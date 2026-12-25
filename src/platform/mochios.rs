@@ -1466,7 +1466,7 @@ impl viewkit::prelude::App for AboutProcessApp {
 
     fn window(&self) -> viewkit::prelude::WindowOptions {
         viewkit::prelude::WindowOptions::new("About mochiOS")
-            .size(420.0, 300.0)
+            .size_profile(viewkit::app::WindowProfile::About)
             .resizable(true)
     }
 
@@ -1486,7 +1486,7 @@ impl viewkit::prelude::App for TestProcessApp {
 
     fn window(&self) -> viewkit::prelude::WindowOptions {
         viewkit::prelude::WindowOptions::new("Test Window")
-            .size(360.0, 220.0)
+            .size_profile(viewkit::app::WindowProfile::Message)
             .resizable(true)
     }
 
