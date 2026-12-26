@@ -55,6 +55,7 @@ pub(crate) struct DockVisibility {
     transition: Option<VisibilityTransition>,
     edge_hover: bool,
     painted_rect: Option<Rect>,
+    lifted_icons: Vec<(usize, Rect)>,
 }
 
 impl DockVisibility {
@@ -339,13 +340,9 @@ where
         at_bottom_edge || over_dock
     }
 
-    fn dock_interaction_rect(dock: Rect) -> Rect {
-        Rect::new(
-            dock.origin.x,
-            dock.origin.y - DOCK_INTERACTION_TOP_OVERFLOW,
-            dock.size.width,
-            dock.size.height + DOCK_INTERACTION_TOP_OVERFLOW,
-        )
+    fn lifted_icon_at(&self, position: Point) -> Option<usize> {
+        self.visibility.borrow().lifted_icons.iter().rev()
+            .find_map(|(index, rect)| rect.contains(position).then_some(*index))
     }
 
     fn request_dock_redraw(
@@ -425,8 +422,8 @@ where
     fn hit_index(&self, position: Point) -> Option<usize> {
         let dock = self.painted_dock_rect()?;
 
-        if !Self::dock_interaction_rect(dock).contains(position) {
-            return None;
+        if !dock.contains(position) {
+            return self.lifted_icon_at(position);
         }
 
         let apps = self.dock_apps();
@@ -453,7 +450,7 @@ where
 
     fn is_inside_dock(&self, position: Point) -> bool {
         self.painted_dock_rect()
-            .is_some_and(|dock| Self::dock_interaction_rect(dock).contains(position))
+            .is_some_and(|dock| dock.contains(position) || self.lifted_icon_at(position).is_some())
     }
 
     fn menu_bounds(&self, bounds: Rect) -> Option<Rect> {
@@ -852,12 +849,16 @@ where
                 dock
             });
         // Input and the compositor's region must use the same animation sample.
-        self.visibility.borrow_mut().painted_rect = dock;
+        {
+            let mut visibility = self.visibility.borrow_mut();
+            visibility.painted_rect = dock;
+            visibility.lifted_icons.clear();
+        }
         let Some(dock) = dock else {
             return;
         };
 
-        if let Some(region) = Self::dock_interaction_rect(dock).intersection(bounds) {
+        if let Some(region) = dock.intersection(bounds) {
             context.display_list.add_input_region(region);
         }
 
@@ -893,6 +894,16 @@ where
             let library = app.bundle_id == APP_LIBRARY_BUNDLE_ID;
             let visual = self.item_visual(dock, index, pointer, pressed, motion_enabled && !library);
             let icon = snap_rect(visual.icon);
+            // Hover retention extends above the dock, but an invisible strip
+            // must not take clicks from a window touching the work area edge.
+            if icon.origin.y < dock.origin.y
+                && let Some(mut region) = icon.intersection(bounds)
+            {
+                region.size.height = region.size.height.min(dock.origin.y - region.origin.y);
+                if context.display_list.add_input_region(region) {
+                    self.visibility.borrow_mut().lifted_icons.push((index, region));
+                }
+            }
 
             let active = hovered == Some(index) || pressed == Some(index);
             if !library && active {
@@ -1478,6 +1489,57 @@ mod visibility_tests {
                         DrawCommand::DrawText { command } if command.text == label)));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dock_does_not_capture_buttons_in_the_window_above_it() {
+        use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+
+        let layer = dock_layer(Language::English);
+        let bounds = Rect::new(0., 0., 1280., 800.);
+        let mut display = DisplayList::new();
+        let mut text = TextMeasurer::new();
+        for pinned in [true, false] {
+            layer.windows.update(|windows| windows.dock_always_visible = pinned);
+            layer.cursor_position.set(Some(Point::new(640., 799.)));
+            display.clear();
+            let theme = Theme::LIGHT;
+            layer.paint(bounds, &mut PaintContext::new(&mut display, &theme, &theme.typography, &mut text));
+            let dock = layer.painted_dock_rect().unwrap();
+            let item = layer.item_rect(dock, 0);
+            for x in [item.origin.x + item.size.width / 2., 1024.] {
+                let button = Point::new(x, dock.origin.y - 16.);
+                assert!(display.input_regions().iter().all(|r| !r.contains(button)));
+                assert!(!layer.is_inside_dock(button));
+                assert_eq!(layer.hit_index(button), None);
+            }
+        }
+    }
+
+    #[test]
+    fn only_visible_lifted_icons_extend_the_input_region() {
+        use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+
+        let layer = dock_layer(Language::English);
+        let mut app = app_library_item(Language::English);
+        app.bundle_id = "org.example.editor".into();
+        layer.running_apps.set(vec![app.bundle_id.clone()]);
+        layer.apps.set(vec![app]);
+        let bounds = Rect::new(0., 0., 1280., 800.);
+        let dock = layer.base_dock_rect(bounds).unwrap();
+        let above = Point::new(640., dock.origin.y - 1.);
+        let mut display = DisplayList::new();
+        let mut text = TextMeasurer::new();
+        let mut theme = Theme::LIGHT;
+        layer.pointer.set(Some(Point::new(640., dock.origin.y + 12.)));
+        for lifted in [true, false] {
+            display.clear();
+            layer.paint(bounds, &mut PaintContext::new(&mut display, &theme, &theme.typography, &mut text));
+            assert_eq!(display.input_regions().iter().any(|r| r.contains(above)), lifted);
+            assert_eq!(layer.hit_index(above), lifted.then_some(0));
+            assert_eq!(layer.is_inside_dock(above), lifted);
+            theme.motion = theme.motion.reduced();
         }
     }
 
