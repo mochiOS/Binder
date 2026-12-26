@@ -1,3 +1,4 @@
+use appcore::localization::TimeZone;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -58,7 +59,7 @@ pub struct MochiOsPlatform {
     input_mode: viewkit::environment::InputMode,
     system_bar: SystemBarState,
     #[cfg(target_os = "mochios")]
-    interface_language: State<Option<appcore::localization::Language>>,
+    locale: State<Option<(appcore::localization::Language, TimeZone)>>,
     #[cfg(target_os = "mochios")]
     focus_feedback_enabled: bool,
     #[cfg(not(target_os = "mochios"))]
@@ -111,7 +112,7 @@ impl MochiOsPlatform {
         Self {
             system_bar: SystemBarState::default(),
             #[cfg(target_os = "mochios")]
-            interface_language: State::new(None),
+            locale: State::new(None),
             #[cfg(target_os = "mochios")]
             focus_feedback_enabled: false,
             input_mode: viewkit::environment::InputMode::Pointer,
@@ -158,7 +159,7 @@ impl MochiOsPlatform {
 
     #[cfg(target_os = "mochios")]
     fn start_application_catalog(&mut self) {
-        match catalog::ApplicationCatalog::start(self.apps.clone(), self.interface_language.clone()) {
+        match catalog::ApplicationCatalog::start(self.apps.clone(), self.locale.clone()) {
             Ok(catalog) => self.application_catalog = Some(catalog),
             Err(error) => mochi_user_platform::logln!(
                 "Binder.app: application catalog worker failed: {error}"
@@ -1129,12 +1130,16 @@ impl DesktopPlatform for MochiOsPlatform {
         self.collect_app_launches();
         let children_changed = self.reap_exited_children()?;
         #[cfg(target_os = "mochios")]
-        let language = self.interface_language.get();
+        let locale = self.locale.get();
+        #[cfg(target_os = "mochios")]
+        let (language, zone) = (locale.map(|l| l.0), locale.map(|l| l.1).unwrap_or_default());
+        #[cfg(not(target_os = "mochios"))]
+        let zone = TimeZone::Utc;
         #[cfg(not(target_os = "mochios"))]
         let language = Some(appcore::localization::Language::current());
         let language_changed = self.system_bar.interface_language != language;
         self.system_bar.interface_language = language;
-        let clock = read_clock()?;
+        let clock = read_clock(zone)?;
         let clock_changed = self.system_bar.clock != clock;
         if clock_changed {
             self.system_bar.clock = clock;
@@ -1389,15 +1394,13 @@ fn request_session_action(
     Ok(())
 }
 
-fn read_clock() -> Result<ClockState, PlatformError> {
+fn read_clock(zone: TimeZone) -> Result<ClockState, PlatformError> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| PlatformError::InvalidResponse)?
-        .as_secs()
-        .try_into()
-        .map_err(|_| PlatformError::InvalidResponse)?;
+        .as_secs();
 
-    clock_from_unix_seconds(seconds)
+    clock_from_unix_seconds(seconds, zone)
 }
 
 #[cfg(target_os = "mochios")]
@@ -1405,37 +1408,12 @@ fn read_network_state() -> super::NetworkState {
     super::NetworkState::read()
 }
 
-fn clock_from_unix_seconds(seconds: i64) -> Result<ClockState, PlatformError> {
-    let days = seconds.div_euclid(86_400);
-    let seconds_in_day = seconds.rem_euclid(86_400);
-    let hour = seconds_in_day / 3_600;
-    let minute = (seconds_in_day % 3_600) / 60;
-
-    let shifted_days = days
-        .checked_add(719_468)
-        .ok_or(PlatformError::InvalidResponse)?;
-    let era = if shifted_days >= 0 {
-        shifted_days
-    } else {
-        shifted_days - 146_096
-    } / 146_097;
-    let day_of_era = shifted_days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_phase = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_phase + 2) / 5 + 1;
-    let month = month_phase + if month_phase < 10 { 3 } else { -9 };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return Err(PlatformError::InvalidResponse);
-    }
-
-    let weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    let weekday = weekdays[(days + 4).rem_euclid(7) as usize];
-
+fn clock_from_unix_seconds(seconds: u64, zone: TimeZone) -> Result<ClockState, PlatformError> {
+    let local = zone.at(seconds).ok_or(PlatformError::InvalidResponse)?;
+    let weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][local.weekday];
     Ok(ClockState {
-        date: format!("{month:02}/{day:02} {weekday}"),
-        time: format!("{hour:02}:{minute:02}"),
+        date: format!("{:02}/{:02} {weekday}", local.month, local.day),
+        time: format!("{:02}:{:02}", local.hour, local.minute),
     })
 }
 
@@ -1750,8 +1728,31 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn clock_rolls_day_and_weekday_together() {
+        let local = clock_from_unix_seconds(1_704_067_140, TimeZone::Tokyo).unwrap();
+        assert_eq!(local.date, "01/01 Mon");
+        assert_eq!(local.time, "08:59");
+    }
+
+    #[test]
+    fn pacific_clock_skips_and_repeats_an_hour_at_the_transition() {
+        for (utc, expected) in [
+            (0, "16:00"),
+            (126_698_400, "03:00"), // Emergency daylight time in January 1974
+            (162_381_600, "03:00"), // February 1975
+            (1_772_963_999, "01:59"),
+            (1_772_964_000, "03:00"),
+            (1_793_523_599, "01:59"),
+            (1_793_523_600, "01:00"),
+        ] {
+            let clock = clock_from_unix_seconds(utc, TimeZone::LosAngeles).unwrap();
+            assert_eq!(clock.time, expected, "UTC {utc}");
+        }
+    }
+
+    #[test]
     fn formats_system_bar_clock_like_linux_backend() {
-        let clock = clock_from_unix_seconds(1_704_067_140).unwrap_or_default();
+        let clock = clock_from_unix_seconds(1_704_067_140, TimeZone::Utc).unwrap_or_default();
         assert_eq!(clock.date, "12/31 Sun");
         assert_eq!(clock.time, "23:59");
     }
