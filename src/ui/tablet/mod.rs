@@ -386,9 +386,9 @@ impl TabletShell {
 
     fn dock_apps(&self) -> Vec<AppInfo> {
         super::dock::ordered_applications(
-            &self.resources.apps.get(),
-            &self.resources.dock.get(),
-            &self.resources.running.get(),
+            &self.resources.apps,
+            &self.resources.dock,
+            &self.resources.running,
         )
     }
 

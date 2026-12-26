@@ -212,22 +212,20 @@ where
 
     fn dock_apps(&self) -> Vec<AppInfo> {
         let mut visible = ordered_applications(
-            &self.apps.get(),
-            &self.preferences.get(),
-            &self.running_apps.get(),
+            &self.apps,
+            &self.preferences,
+            &self.running_apps,
         );
         visible.push(app_library_item(self.language));
         visible
     }
 
     fn pinned_visible_count(&self) -> usize {
-        let apps = self.apps.get();
-        self.preferences
-            .get()
-            .pinned()
-            .iter()
-            .filter(|bundle_id| apps.iter().any(|app| &app.bundle_id == *bundle_id))
-            .count()
+        self.apps.with(|apps| self.preferences.with(|preferences| {
+            preferences.pinned().iter()
+                .filter(|bundle_id| apps.iter().any(|app| &app.bundle_id == *bundle_id))
+                .count()
+        }))
     }
 
     fn base_dock_rect(&self, bounds: Rect) -> Option<Rect> {
@@ -365,7 +363,7 @@ where
         let apps = self.dock_apps();
         let mut dirty = None;
         for index in [first, second].into_iter().flatten() {
-            let item = self.item_rect(dock, index);
+            let item = Self::slot(dock, index, apps.len());
             let center_x = item.origin.x + item.size.width / 2.0;
             let top = lift + DOCK_REDRAW_MARGIN;
             let mut affected = Rect::new(
@@ -390,7 +388,10 @@ where
     }
 
     fn item_rect(&self, dock: Rect, index: usize) -> Rect {
-        let count = self.dock_apps().len();
+        Self::slot(dock, index, self.dock_apps().len())
+    }
+
+    fn slot(dock: Rect, index: usize, count: usize) -> Rect {
         let app_count = count.saturating_sub(1);
 
         let y = dock.origin.y
@@ -429,7 +430,7 @@ where
         let apps = self.dock_apps();
 
         for index in 0..apps.len() {
-            let item = self.item_rect(dock, index);
+            let item = Self::slot(dock, index, apps.len());
 
             if position.x >= item.origin.x && position.x <= item.origin.x + item.size.width {
                 return Some(index);
@@ -588,14 +589,12 @@ where
     }
 
     fn item_visual(
-        &self,
-        dock: Rect,
+        item: Rect,
         index: usize,
         pointer: Option<Point>,
         pressed: Option<usize>,
         motion_enabled: bool,
     ) -> DockItemVisual {
-        let item = self.item_rect(dock, index);
         if !motion_enabled {
             return DockItemVisual { icon: item, influence: 0.0 };
         }
@@ -718,35 +717,35 @@ where
         let total = cell_size * 2.0 + gap;
         let start_x = bounds.origin.x + (bounds.size.width - total) / 2.0;
         let start_y = bounds.origin.y + (bounds.size.height - total) / 2.0;
-        let apps = self.apps.get();
+        self.apps.with(|apps| {
+            for (index, app) in apps.iter().take(4).enumerate() {
+                let column = index % 2;
+                let row = index / 2;
+                let cell = Rect::new(
+                    start_x + column as f32 * (cell_size + gap),
+                    start_y + row as f32 * (cell_size + gap),
+                    cell_size,
+                    cell_size,
+                );
 
-        for (index, app) in apps.iter().take(4).enumerate() {
-            let column = index % 2;
-            let row = index / 2;
-            let cell = Rect::new(
-                start_x + column as f32 * (cell_size + gap),
-                start_y + row as f32 * (cell_size + gap),
-                cell_size,
-                cell_size,
-            );
-
-            let inset = cell_size * 0.08;
-            let icon = Rect::new(
-                cell.origin.x + inset,
-                cell.origin.y + inset,
-                cell.size.width - inset * 2.0,
-                cell.size.height - inset * 2.0,
-            );
-            Rectangle::new()
-                .color(RectangleColor::Custom(material.app_library_icon_tile))
-                .radius(CornerRadius::Custom(enclosing_radius(cell, icon)))
-                .paint(cell, context);
-            if let Some(path) = app.icon.as_deref()
-                && let Some(image) = self.icon_cache.load(path, icon, context.scale_factor())
-            {
-                super::app_icon::paint(image, icon, context);
+                let inset = cell_size * 0.08;
+                let icon = Rect::new(
+                    cell.origin.x + inset,
+                    cell.origin.y + inset,
+                    cell.size.width - inset * 2.0,
+                    cell.size.height - inset * 2.0,
+                );
+                Rectangle::new()
+                    .color(RectangleColor::Custom(material.app_library_icon_tile))
+                    .radius(CornerRadius::Custom(enclosing_radius(cell, icon)))
+                    .paint(cell, context);
+                if let Some(path) = app.icon.as_deref()
+                    && let Some(image) = self.icon_cache.load(path, icon, context.scale_factor())
+                {
+                    super::app_icon::paint(image, icon, context);
+                }
             }
-        }
+        });
     }
 
     fn tooltip_bounds(tooltip: &Tooltip, icon: Rect, viewport: Rect, context: &mut MeasureContext<'_>) -> Rect {
@@ -779,10 +778,7 @@ where
     }
 
     fn is_running(&self, app: &AppInfo) -> bool {
-        self.running_apps
-            .get()
-            .iter()
-            .any(|bundle_id| bundle_id == &app.bundle_id)
+        self.running_apps.with(|running| running.contains(&app.bundle_id))
     }
 
     fn paint_running_indicator(
@@ -862,6 +858,7 @@ where
             context.display_list.add_input_region(region);
         }
 
+        let apps = self.dock_apps();
         let material = DockMaterial::for_theme(context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(
@@ -870,7 +867,7 @@ where
             .radius(if self.windows.with(|windows| windows.dock_always_visible) {
                 CornerRadius::None
             } else {
-                CornerRadius::Custom(enclosing_radius(dock, self.item_rect(dock, 0)))
+                CornerRadius::Custom(enclosing_radius(dock, Self::slot(dock, 0, apps.len())))
             })
             .shadow(ShadowStyle::Custom(material.shadow))
             .border(BorderStyle::custom(
@@ -878,8 +875,6 @@ where
                 context.theme.surface.floating_stroke_width,
             ))
             .paint(dock, context);
-
-        let apps = self.dock_apps();
 
         let hovered = self.hovered.get();
 
@@ -892,7 +887,8 @@ where
 
         for (index, app) in apps.iter().enumerate() {
             let library = app.bundle_id == APP_LIBRARY_BUNDLE_ID;
-            let visual = self.item_visual(dock, index, pointer, pressed, motion_enabled && !library);
+            let item = Self::slot(dock, index, apps.len());
+            let visual = Self::item_visual(item, index, pointer, pressed, motion_enabled && !library);
             let icon = snap_rect(visual.icon);
             // Hover retention extends above the dock, but an invisible strip
             // must not take clicks from a window touching the work area edge.
@@ -1296,6 +1292,16 @@ fn snap_rect(rect: Rect) -> Rect {
 
 /// Both Dock orientations use the same pins and running application catalogue.
 pub(super) fn ordered_applications(
+    apps: &State<Vec<AppInfo>>,
+    preferences: &State<DockPreferences>,
+    running: &State<Vec<String>>,
+) -> Vec<AppInfo> {
+    apps.with(|apps| preferences.with(|preferences| {
+        running.with(|running| visible_applications(apps, preferences, running))
+    }))
+}
+
+fn visible_applications(
     apps: &[AppInfo],
     preferences: &DockPreferences,
     running: &[String],
@@ -1544,6 +1550,32 @@ mod visibility_tests {
     }
 
     #[test]
+    fn dock_slots_follow_pins_then_running_apps_without_duplicates() {
+        let layer = dock_layer(Language::English);
+        let pinned = "org.example.pinned";
+        let running = "org.example.running";
+        layer.apps.set([running, pinned].map(|id| AppInfo {
+            bundle_id: id.into(),
+            ..app_library_item(Language::English)
+        }).into());
+        layer.preferences.update(|prefs| assert!(prefs.pin(pinned)));
+        layer.running_apps.set(vec![running.into(), pinned.into(), "org.example.unknown".into()]);
+        let screen = Rect::new(0., 0., 1280., 800.);
+        let dock = layer.base_dock_rect(screen).unwrap();
+        layer.visibility.borrow_mut().painted_rect = Some(dock);
+        for expected in [vec![pinned, running, APP_LIBRARY_BUNDLE_ID], vec![pinned, APP_LIBRARY_BUNDLE_ID]] {
+            let apps = layer.dock_apps();
+            assert_eq!(apps.iter().map(|app| app.bundle_id.as_str()).collect::<Vec<_>>(), expected);
+            assert_eq!(layer.pinned_visible_count(), 1);
+            for index in 0..apps.len() {
+                let center = layer.pointer_for_hit(Some(index)).unwrap();
+                assert_eq!(layer.hit_index(center), Some(index));
+            }
+            layer.running_apps.set(Vec::new());
+        }
+    }
+
+    #[test]
     fn persistent_dock_spans_display_and_ignores_overlapping_windows() {
         let layer = dock_layer(Language::English);
         let bounds = Rect::new(10., 20., 1280., 800.);
@@ -1599,9 +1631,9 @@ mod visibility_tests {
             item.origin.x + item.size.width / 2.0,
             item.origin.y + item.size.height / 2.0,
         ));
-        assert_ne!(layer.item_visual(dock, 0, pointer, None, true).icon, item);
-        assert_eq!(layer.item_visual(dock, 0, pointer, None, false).icon, item);
-        assert_eq!(layer.item_visual(dock, 0, pointer, Some(0), false).icon, item);
+        assert_ne!(DockLayer::<Rectangle>::item_visual(item, 0, pointer, None, true).icon, item);
+        assert_eq!(DockLayer::<Rectangle>::item_visual(item, 0, pointer, None, false).icon, item);
+        assert_eq!(DockLayer::<Rectangle>::item_visual(item, 0, pointer, Some(0), false).icon, item);
     }
 
     #[test]
