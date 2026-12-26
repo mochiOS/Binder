@@ -309,8 +309,6 @@ pub trait DesktopPlatform {
         Ok(false)
     }
 
-    fn open_system_settings(&self) -> Result<(), PlatformError>;
-
     fn set_output_volume(&mut self, _level: u8) -> Result<VolumeState, PlatformError> {
         Err(PlatformError::UnsupportedOperation)
     }

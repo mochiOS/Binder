@@ -18,7 +18,6 @@ const MAX_RESULTS: usize = 7;
 const MAX_INDEXED_FILES: usize = 2048;
 const MAX_SCANNED_ENTRIES: usize = 8192;
 const MAX_FILE_DEPTH: usize = 4;
-const SETTINGS_BUNDLE_ID: &str = "org.mochios.settings";
 
 pub(crate) struct SpotlightState {
     open: bool,
@@ -470,14 +469,9 @@ impl<C: View> SpotlightLayer<C> {
                 self.close(context);
             }
             SearchAction::Settings => {
-                if let Some(app) = self
-                    .apps
-                    .get()
-                    .into_iter()
-                    .find(|app| app.bundle_id == SETTINGS_BUNDLE_ID)
-                {
-                    self.pending_activation.borrow_mut().queue(app);
-                }
+                self.pending_activation
+                    .borrow_mut()
+                    .queue_bundle(&self.apps, crate::apps::SETTINGS_BUNDLE_ID);
                 self.close(context);
             }
             SearchAction::File(path) => {
@@ -990,9 +984,6 @@ mod tests {
         }
         fn refresh(&mut self) -> Result<bool, PlatformError> {
             Ok(false)
-        }
-        fn open_system_settings(&self) -> Result<(), PlatformError> {
-            Ok(())
         }
         fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
             Ok(())

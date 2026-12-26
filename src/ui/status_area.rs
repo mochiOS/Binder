@@ -511,9 +511,6 @@ mod tests {
         fn refresh(&mut self) -> Result<bool, PlatformError> {
             Ok(false)
         }
-        fn open_system_settings(&self) -> Result<(), PlatformError> {
-            Ok(())
-        }
         fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
             Ok(())
         }

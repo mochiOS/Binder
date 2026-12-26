@@ -247,10 +247,6 @@ mod tests {
             Ok(SystemBarState::default())
         }
 
-        fn open_system_settings(&self) -> Result<(), PlatformError> {
-            Ok(())
-        }
-
         fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
             Ok(())
         }

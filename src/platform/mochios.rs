@@ -910,10 +910,6 @@ impl DesktopPlatform for MochiOsPlatform {
         }
     }
 
-    fn open_system_settings(&self) -> Result<(), PlatformError> {
-        Err(PlatformError::UnsupportedOperation)
-    }
-
     fn set_output_volume(&mut self, level: u8) -> Result<super::VolumeState, PlatformError> {
         self.system_bar.volume.available = true;
         self.system_bar.volume.level = level.min(100);

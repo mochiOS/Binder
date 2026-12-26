@@ -1,3 +1,4 @@
+pub const SETTINGS_BUNDLE_ID: &str = "org.mochios.settings";
 pub const ABOUT_ENTRY: &str = "internal:about";
 pub const CONTROL_CENTER_EDITOR_ENTRY: &str = "internal:control-center-editor";
 pub const LAUNCH_FAILURE_ENTRY: &str = "internal:launch-failure";

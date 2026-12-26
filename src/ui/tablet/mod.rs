@@ -355,7 +355,7 @@ impl TabletShell {
             resources.control_preferences.clone(),
             resources.control_interaction.clone(),
             resources.platform.clone(),
-            resources.windows.clone(),
+            resources.pending.clone(),
             resources.apps.clone(),
             resources.fast_poll.clone(),
         )

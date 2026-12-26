@@ -1354,10 +1354,6 @@ mod visibility_tests {
             Ok(Default::default())
         }
 
-        fn open_system_settings(&self) -> Result<(), crate::platform::PlatformError> {
-            Ok(())
-        }
-
         fn perform_system_action(
             &self,
             _action: crate::platform::SystemAction,

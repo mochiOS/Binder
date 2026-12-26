@@ -374,14 +374,6 @@ impl DesktopPlatform for LinuxPlatform {
         Ok(state)
     }
 
-    fn open_system_settings(&self) -> Result<(), PlatformError> {
-        let app = read_apps()
-            .into_iter()
-            .find(|app| app.bundle_id == "org.mochios.settings")
-            .ok_or(PlatformError::ServiceUnavailable)?;
-        self.preview.borrow_mut().launch(&app).map(|_| ())
-    }
-
     fn set_output_volume(&mut self, _level: u8) -> Result<super::VolumeState, PlatformError> {
         Err(PlatformError::UnsupportedOperation)
     }

@@ -140,6 +140,15 @@ pub(crate) struct PendingAppActivation {
 }
 
 impl PendingAppActivation {
+    pub(crate) fn queue_bundle(&mut self, apps: &State<Vec<AppInfo>>, bundle_id: &str) {
+        let app = apps.with(|items| items.iter().find(|app| app.bundle_id == bundle_id).cloned());
+        if let Some(app) = app {
+            self.queue(app);
+        } else {
+            binder_error!("Application is not installed: {bundle_id}");
+        }
+    }
+
     pub(crate) fn queue(&mut self, app: AppInfo) {
         self.app = Some(app);
         self.closed_frame_drawn = false;
@@ -1009,9 +1018,6 @@ mod tests {
         }
         fn refresh(&mut self) -> Result<bool, crate::platform::PlatformError> {
             Ok(false)
-        }
-        fn open_system_settings(&self) -> Result<(), crate::platform::PlatformError> {
-            panic!("input tests cannot launch settings")
         }
         fn perform_system_action(
             &self,

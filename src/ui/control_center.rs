@@ -14,7 +14,7 @@ mod layout;
 mod motion;
 use layout::*;
 use crate::platform::{AppInfo, DesktopPlatform, SystemAction, SystemBarState};
-use crate::window::DesktopWindows;
+use super::app_library::PendingAppActivation;
 use viewkit::{
     animation::VisibilityTransition,
     draw_command::PaintTransform,
@@ -159,7 +159,7 @@ pub(crate) struct ControlCenterLayer<C> {
     preferences: Rc<RefCell<ControlCenterPreferences>>,
     interaction: Rc<RefCell<ControlCenterInteraction>>,
     platform: Rc<RefCell<dyn DesktopPlatform>>,
-    windows: State<DesktopWindows>,
+    pending_activation: Rc<RefCell<PendingAppActivation>>,
     apps: State<Vec<AppInfo>>,
     fast_poll_until: Rc<Cell<Option<Instant>>>,
     volume_level: State<f32>,
@@ -190,7 +190,7 @@ impl<C: View> ControlCenterLayer<C> {
         preferences: Rc<RefCell<ControlCenterPreferences>>,
         interaction: Rc<RefCell<ControlCenterInteraction>>,
         platform: Rc<RefCell<dyn DesktopPlatform>>,
-        windows: State<DesktopWindows>,
+        pending_activation: Rc<RefCell<PendingAppActivation>>,
         apps: State<Vec<AppInfo>>,
         fast_poll_until: Rc<Cell<Option<Instant>>>,
     ) -> Self {
@@ -210,7 +210,7 @@ impl<C: View> ControlCenterLayer<C> {
             preferences,
             interaction,
             platform,
-            windows,
+            pending_activation,
             apps,
             fast_poll_until,
             volume_level,
@@ -410,7 +410,7 @@ impl<C: View> ControlCenterLayer<C> {
                     fallback_title: item.title.clone(),
                 }));
             }
-            ItemAction::OpenSettings => self.open_application("org.mochios.settings"),
+            ItemAction::OpenSettings => self.open_application(crate::apps::SETTINGS_BUNDLE_ID),
             ItemAction::Lock => {
                 if let Err(error) = self
                     .platform
@@ -824,29 +824,7 @@ impl<C: View> ControlCenterLayer<C> {
     }
 
     fn open_application(&self, bundle_id: &str) {
-        if let Some(process) = self.platform.borrow().process_id_for_bundle(bundle_id) {
-            if let Err(error) = self.platform.borrow().activate_application(process) {
-                binder_error!("failed to activate {bundle_id}: {error:?}");
-            }
-            self.windows
-                .update(|windows| windows.activate_process(process));
-            return;
-        }
-        let Some(app) = self
-            .apps
-            .get()
-            .into_iter()
-            .find(|app| app.bundle_id == bundle_id)
-        else {
-            binder_error!("Control Center application is not installed: {bundle_id}");
-            return;
-        };
-        match self.platform.borrow_mut().launch_app(&app) {
-            Ok(_) => self
-                .fast_poll_until
-                .set(Some(Instant::now() + Duration::from_secs(5))),
-            Err(error) => binder_error!("failed to launch {bundle_id}: {error:?}"),
-        }
+        self.pending_activation.borrow_mut().queue_bundle(&self.apps, bundle_id);
     }
 
     fn paint_tile(&self, item: &Item, bounds: Rect, context: &mut PaintContext<'_>) {
@@ -1440,6 +1418,20 @@ mod tests {
 
 
     #[test]
+    fn activation_uses_the_registered_entry_after_presenting_a_frame() {
+        use crate::ui::app_library::PendingActivationStep;
+        let layer = layer();
+        let mut settings = app();
+        settings.bundle_id = crate::apps::SETTINGS_BUNDLE_ID.into();
+        layer.apps.set(vec![app(), settings.clone()]);
+        layer.open_application(&settings.bundle_id);
+        let mut queue = layer.pending_activation.borrow_mut();
+        assert!(matches!(queue.advance(), PendingActivationStep::PresentClosedFrame));
+        assert!(matches!(queue.advance(), PendingActivationStep::Launch(target) if target == settings));
+        assert!(matches!(queue.advance(), PendingActivationStep::Idle));
+    }
+
+    #[test]
     fn grid_and_detail_use_one_floating_material_and_shared_visible_hit_shape() {
         use viewkit::{draw_command::{DisplayList,DrawCommand},typography::TextMeasurer};
         let layer=layer(); let bounds=Rect::new(0.,0.,1280.,800.);
@@ -1509,9 +1501,6 @@ mod tests {
         fn system_bar_state(&self) -> Result<SystemBarState, crate::platform::PlatformError> {
             Ok(SystemBarState::default())
         }
-        fn open_system_settings(&self) -> Result<(), crate::platform::PlatformError> {
-            Ok(())
-        }
         fn perform_system_action(
             &self,
             _: SystemAction,
@@ -1541,7 +1530,7 @@ mod tests {
             Rc::new(RefCell::new(ControlCenterPreferences::default())),
             Rc::new(RefCell::new(ControlCenterInteraction::default())),
             Rc::new(RefCell::new(TestPlatform)),
-            State::new(DesktopWindows::default()),
+            Rc::new(RefCell::new(PendingAppActivation::default())),
             State::new(Vec::new()),
             Rc::new(Cell::new(None)),
         )
@@ -2104,7 +2093,7 @@ mod tests {
             preferences.clone(),
             shared,
             Rc::new(RefCell::new(TestPlatform)),
-            State::new(DesktopWindows::default()),
+            Rc::new(RefCell::new(PendingAppActivation::default())),
             apps,
             Rc::new(Cell::new(None)),
         );

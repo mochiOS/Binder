@@ -206,12 +206,17 @@ pub(crate) fn view(
         control_center_preferences,
         control_center_interaction,
         Rc::clone(&platform),
-        windows.clone(),
+        Rc::clone(&pending_app_activation),
         apps.clone(),
         Rc::clone(&fast_poll_until),
     );
+    let settings_apps = apps.clone();
+    let settings_activation = Rc::clone(&pending_app_activation);
     let os_menu = super::menu::view(
         Rc::clone(&platform),
+        move || settings_activation
+            .borrow_mut()
+            .queue_bundle(&settings_apps, crate::apps::SETTINGS_BUNDLE_ID),
         menu_open.clone(),
         windows.clone(),
         session_user,

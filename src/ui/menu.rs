@@ -29,7 +29,7 @@ impl ItemInteractions {
 
 pub(super) fn view(
     platform: Rc<RefCell<dyn DesktopPlatform>>,
-
+    open_settings: impl Fn() + 'static,
     menu_open: State<bool>,
     windows: State<DesktopWindows>,
     session_user: String,
@@ -41,8 +41,6 @@ pub(super) fn view(
     let windows_for_about = windows.clone();
 
     let about_menu_open = menu_open.clone();
-
-    let settings_platform = Rc::clone(&platform);
 
     let settings_menu_open = menu_open.clone();
 
@@ -57,9 +55,7 @@ pub(super) fn view(
         .group()
         .item(MenuItem::with_interaction(language.text("Settings", "設定"), items.settings.clone()).on_select(move || {
             settings_menu_open.set(false);
-            if let Err(error) = settings_platform.borrow().open_system_settings() {
-                binder_error!("failed to open system settings: {error:?}");
-            }
+            open_settings();
         }))
         .item(MenuItem::with_interaction(language.text("About", "このシステムについて"), items.about.clone()).on_select(move || {
             about_menu_open.set(false);
