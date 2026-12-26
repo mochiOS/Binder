@@ -1,10 +1,12 @@
-use viewkit::theme::component_metrics::switcher as ui_size;
-use viewkit::theme::SpacingTokens as UiSpacing;
-use viewkit::theme::desktop_metrics::app_switcher::{ITEM_WIDTH, ITEM_HEIGHT, ICON_SIZE, PANEL_PADDING};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use viewkit::theme::SpacingTokens as UiSpacing;
+use viewkit::theme::component_metrics::switcher as ui_size;
+use viewkit::theme::desktop_metrics::app_switcher::{
+    ICON_SIZE, ITEM_HEIGHT, ITEM_WIDTH, PANEL_PADDING,
+};
 
 use crate::platform::{AppInfo, DesktopPlatform, ProcessId};
 use crate::window::DesktopWindows;
@@ -72,17 +74,19 @@ impl<C: View> AppSwitcherLayer<C> {
     fn begin_or_advance(&self, backwards: bool) {
         let mut state = self.state.borrow_mut();
         if !state.open {
-            state.entries = running_entries(
+            let (entries, has_focus) = running_entries(
                 &self.platform,
-                &self.windows.get(),
-                &self.apps.get(),
-                &self.running_apps.get(),
+                &self.windows,
+                &self.apps,
+                &self.running_apps,
             );
+            state.entries = entries;
             state.open = !state.entries.is_empty();
-            state.selected = if state.entries.len() > 1 { 1 } else { 0 };
-            if backwards && state.entries.len() > 1 {
-                state.selected = state.entries.len() - 1;
-            }
+            state.selected = if backwards {
+                state.entries.len().saturating_sub(1)
+            } else {
+                usize::from(has_focus && state.entries.len() > 1)
+            };
             return;
         }
         let count = state.entries.len();
@@ -116,8 +120,10 @@ impl<C: View> AppSwitcherLayer<C> {
         }
     }
 
-    fn visible_range(state: &AppSwitcherState) -> std::ops::Range<usize> {
-        let count = state.entries.len().min(MAX_VISIBLE);
+    fn visible_range(state: &AppSwitcherState, bounds: Rect) -> std::ops::Range<usize> {
+        let available = (bounds.size.width - 2.0 * PANEL_PADDING).max(0.0);
+        let capacity = (available / ITEM_WIDTH).floor() as usize;
+        let count = state.entries.len().min(capacity.clamp(1, MAX_VISIBLE));
         let start = state
             .selected
             .saturating_sub(count / 2)
@@ -146,7 +152,7 @@ impl<C: View> AppSwitcherLayer<C> {
 
     fn hit(&self, bounds: Rect, position: Point) -> Option<usize> {
         let state = self.state.borrow();
-        let range = Self::visible_range(&state);
+        let range = Self::visible_range(&state, bounds);
         let panel = Self::panel(bounds, range.len());
         range
             .enumerate()
@@ -194,18 +200,15 @@ impl<C: View> View for AppSwitcherLayer<C> {
         if !state.open {
             return;
         }
-        let range = Self::visible_range(&state);
+        let range = Self::visible_range(&state, bounds);
         let panel = Self::panel(bounds, range.len());
-        Surface::floating()
-            .paint(panel, context);
+        Surface::floating().paint(panel, context);
         for (local, index) in range.enumerate() {
             let entry = &state.entries[index];
             let item = Self::item(panel, local);
             if index == state.selected {
                 Rectangle::new()
-                    .color(RectangleColor::Custom(
-                        context.theme.shell.selection_soft,
-                    ))
+                    .color(RectangleColor::Custom(context.theme.shell.selection_soft))
                     .radius(CornerRadius::Large)
                     .paint(item, context);
             } else if self.hovered.get() == Some(index) {
@@ -225,12 +228,15 @@ impl<C: View> View for AppSwitcherLayer<C> {
                 let marker = context.theme.layout.status_marker_size;
                 let offset = (ICON_SIZE - marker * 1.5).max(0.0);
                 Rectangle::new()
-                    .color(RectangleColor::Custom(
-                        context.theme.colors.text_secondary,
-                    ))
+                    .color(RectangleColor::Custom(context.theme.colors.text_secondary))
                     .radius(CornerRadius::Full)
                     .paint(
-                        Rect::new(icon.origin.x + offset, icon.origin.y + offset, marker, marker),
+                        Rect::new(
+                            icon.origin.x + offset,
+                            icon.origin.y + offset,
+                            marker,
+                            marker,
+                        ),
                         context,
                     );
             }
@@ -301,58 +307,196 @@ impl<C: View> View for AppSwitcherLayer<C> {
     }
 }
 
-/// The shell switcher presentations share actual process/window enumeration.
+/// Snapshot only the running apps. A minimized window can be above the
+/// focused window in the stacking order, so distinguish focus from z-order.
 pub(super) fn running_entries(
     platform: &Rc<RefCell<dyn DesktopPlatform>>,
-    desktop: &DesktopWindows,
-    apps: &[AppInfo],
-    running: &[String],
-) -> Vec<Entry> {
+    windows: &State<DesktopWindows>,
+    apps: &State<Vec<AppInfo>>,
+    running: &State<Vec<String>>,
+) -> (Vec<Entry>, bool) {
     let platform = platform.borrow();
-    let by_process = apps
-        .iter()
-        .filter_map(|app| {
-            platform
-                .process_id_for_bundle(&app.bundle_id)
-                .map(|pid| (pid, app))
-        })
-        .collect::<HashMap<_, _>>();
-    let mut seen = HashSet::new();
-    let mut entries = desktop
-        .windows
-        .iter()
-        .rev()
-        .filter_map(|window| {
-            let process = window.process_id?;
-            let app = by_process.get(&process)?;
-            if !seen.insert(process) {
-                return None;
+    apps.with(|apps| {
+        let mut by_process = HashMap::new();
+        let mut by_bundle = HashMap::new();
+        for app in apps {
+            if let Some(pid) = platform.process_id_for_bundle(&app.bundle_id) {
+                by_process.insert(pid, app);
+                by_bundle.insert(app.bundle_id.as_str(), pid);
             }
-            Some(Entry {
-                process,
-                app: (*app).clone(),
-                minimized: desktop
-                    .windows
-                    .iter()
-                    .filter(|candidate| candidate.process_id == Some(process))
-                    .all(|candidate| candidate.minimized),
-            })
-        })
-        .collect::<Vec<_>>();
-    for bundle in running {
-        let Some(app) = apps.iter().find(|app| &app.bundle_id == bundle) else {
-            continue;
-        };
-        let Some(process) = platform.process_id_for_bundle(bundle) else {
-            continue;
-        };
-        if seen.insert(process) {
-            entries.push(Entry {
-                process,
-                app: app.clone(),
-                minimized: false,
-            });
+        }
+        let mut entries: Vec<Entry> = Vec::with_capacity(by_process.len());
+        let mut positions = HashMap::<ProcessId, usize>::new();
+        let mut focused = None;
+        windows.with(|desktop| {
+            for window in desktop.windows.iter().rev() {
+                let Some(pid) = window.process_id else {
+                    continue;
+                };
+                let Some(&app) = by_process.get(&pid) else {
+                    continue;
+                };
+                let index = *positions.entry(pid).or_insert_with(|| {
+                    entries.push(Entry {
+                        process: pid,
+                        app: app.clone(),
+                        minimized: true,
+                    });
+                    entries.len() - 1
+                });
+                entries[index].minimized &= window.minimized;
+                if Some(window.id) == desktop.focused && !window.minimized {
+                    focused = Some(index);
+                }
+            }
+        });
+        if let Some(index) = focused {
+            entries[..=index].rotate_right(1);
+        }
+        // Windowless apps follow the platform's running order.
+        running.with(|bundles| {
+            for bundle in bundles {
+                let Some(&process) = by_bundle.get(bundle.as_str()) else {
+                    continue;
+                };
+                positions.entry(process).or_insert_with(|| {
+                    entries.push(Entry {
+                        process,
+                        app: by_process[&process].clone(),
+                        minimized: false,
+                    });
+                    entries.len() - 1
+                });
+            }
+        });
+        (entries, focused.is_some())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{PlatformError, SystemAction, SystemBarState};
+
+    #[derive(Default)]
+    struct Platform {
+        lookups: Cell<usize>,
+    }
+
+    impl DesktopPlatform for Platform {
+        fn refresh(&mut self) -> Result<bool, PlatformError> {
+            Ok(false)
+        }
+        fn system_bar_state(&self) -> Result<SystemBarState, PlatformError> {
+            Ok(Default::default())
+        }
+        fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
+            Ok(())
+        }
+        fn process_id_for_bundle(&self, bundle: &str) -> Option<ProcessId> {
+            self.lookups.set(self.lookups.get() + 1);
+            bundle.parse().ok().map(ProcessId)
         }
     }
-    entries
+
+    fn layer(count: u32) -> (AppSwitcherLayer<Rectangle>, Rc<RefCell<Platform>>) {
+        let platform = Rc::new(RefCell::new(Platform::default()));
+        let mut desktop = DesktopWindows::default();
+        let apps = (1..=count)
+            .map(|id| {
+                desktop.open_test(ProcessId(id), id.to_string(), 320, 200, true);
+                AppInfo {
+                    bundle_id: id.to_string(),
+                    name: id.to_string(),
+                    root: PathBuf::new(),
+                    version: String::new(),
+                    developer: String::new(),
+                    entry: String::new(),
+                    description: String::new(),
+                    icon: None,
+                    resources: Vec::new(),
+                }
+            })
+            .collect::<Vec<_>>();
+        let running = apps.iter().map(|app| app.bundle_id.clone()).collect();
+        (
+            AppSwitcherLayer::new(
+                Rectangle::new(),
+                platform.clone(),
+                State::new(desktop),
+                State::new(apps),
+                State::new(running),
+                Rc::new(RefCell::new(AppSwitcherState::default())),
+            ),
+            platform,
+        )
+    }
+
+    #[test]
+    fn alt_tab_after_minimizing_restores_the_other_app() {
+        let (layer, _) = layer(2);
+        layer
+            .windows
+            .update(|desktop| desktop.minimize(desktop.focused.unwrap()));
+        layer.begin_or_advance(false);
+        {
+            let state = layer.state.borrow();
+            assert_eq!(state.entries[state.selected].process, ProcessId(2));
+            assert!(state.entries[state.selected].minimized);
+        }
+        layer.finish(true);
+        layer.windows.with(|desktop| {
+            assert_eq!(desktop.focused, Some(desktop.windows.last().unwrap().id));
+            assert_eq!(
+                desktop.windows.last().unwrap().process_id,
+                Some(ProcessId(2))
+            );
+            assert!(!desktop.windows.last().unwrap().minimized);
+        });
+    }
+
+    #[test]
+    fn one_process_lookup_per_app_and_one_entry_per_process() {
+        let (layer, platform) = layer(10);
+        layer.windows.update(|desktop| {
+            let (extra, _) = desktop.open_test(ProcessId(3), "extra".into(), 320, 200, true);
+            desktop.minimize(extra);
+        });
+        layer.begin_or_advance(true);
+        let state = layer.state.borrow();
+        assert_eq!(state.entries.len(), 10);
+        assert!(state.entries.iter().all(|entry| !entry.minimized));
+        assert_eq!(state.entries[state.selected].process, ProcessId(1));
+        assert_eq!(platform.borrow().lookups.get(), 10);
+    }
+    #[test]
+    fn no_focused_window_starts_with_the_most_recent_application() {
+        let (layer, _) = layer(2);
+        layer.windows.update(|desktop| {
+            desktop.minimize(desktop.focused.unwrap());
+            desktop.minimize(desktop.focused.unwrap());
+        });
+        layer.begin_or_advance(false);
+        let state = layer.state.borrow();
+        assert_eq!(state.entries[state.selected].process, ProcessId(2));
+        assert!(state.entries.iter().all(|item| item.minimized));
+    }
+
+    #[test]
+    fn compact_switcher_keeps_every_keyboard_selection_clickable() {
+        let (layer, _) = layer(10);
+        let bounds = Rect::new(20., 40., 320., 400.);
+        for _ in 0..10 {
+            layer.begin_or_advance(false);
+            let selected = layer.state.borrow().selected;
+            let hits = (0..320)
+                .filter_map(|x| layer.hit(bounds, Point::new(20. + x as f32, 240.)))
+                .filter(|&index| index == selected)
+                .count();
+            assert!(
+                hits >= ITEM_WIDTH as usize,
+                "selection {selected} has {hits} visible pixels"
+            );
+        }
+    }
 }

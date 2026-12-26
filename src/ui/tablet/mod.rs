@@ -395,10 +395,10 @@ impl TabletShell {
     fn entries(&self) -> Vec<super::app_switcher::Entry> {
         super::app_switcher::running_entries(
             &self.resources.platform,
-            &self.resources.windows.get(),
-            &self.resources.apps.get(),
-            &self.resources.running.get(),
-        )
+            &self.resources.windows,
+            &self.resources.apps,
+            &self.resources.running,
+        ).0
     }
 
     fn show(&self, surface: Surface, now: Instant) {
@@ -721,11 +721,12 @@ impl TabletShell {
             .set_deferred_window_input(deferred_region, gesture::SLOP, context.scale_factor());
         let app_maximum = self.library_maximum(&geometry);
         let folder_maximum = self.folder_maximum(&geometry);
-        let switch_maximum = self.entries().len().saturating_sub(1) as f32 * geometry.card_pitch();
+        let switch_maximum = (self.state.borrow().surface == Surface::Switcher)
+            .then(|| self.entries().len().saturating_sub(1) as f32 * geometry.card_pitch());
         let mut state = self.state.borrow_mut();
         state.app_scroll = state.app_scroll.clamp(0.0, app_maximum);
         state.folder_scroll = state.folder_scroll.clamp(0.0, folder_maximum);
-        if state.switch_scroll.value > switch_maximum {
+        if let Some(switch_maximum) = switch_maximum.filter(|&max| state.switch_scroll.value > max) {
             state.switch_scroll.set(switch_maximum);
         }
     }

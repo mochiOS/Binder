@@ -784,18 +784,9 @@ impl DesktopWindows {
             .is_some_and(|window| window.process_id == Some(process_id) && !window.minimized);
 
         if focused_process_visible {
-            let visible_windows: Vec<WindowId> = self
-                .windows
-                .iter()
-                .filter(|window| window.process_id == Some(process_id) && !window.minimized)
-                .map(|window| window.id)
-                .collect();
-
-            if visible_windows.len() > 1 {
-                return visible_windows.first().copied();
-            }
-
-            return visible_windows.first().copied();
+            return self.windows.iter()
+                .find(|window| window.process_id == Some(process_id) && !window.minimized)
+                .map(|window| window.id);
         }
 
         self.windows
