@@ -49,14 +49,21 @@ fn switch_items(
             // The title is display text only, never an application identifier.
             items.push(SwitchItem {
                 process: window.process,
-                name: window.title,
+                name: String::new(),
                 icon: None,
-                token: Some(window.token),
+                token: None,
                 minimized: true,
             });
             items.len() - 1
         });
-        items[index].minimized &= window.minimized;
+        // Z-order includes minimized windows. Prefer the focused or top visible
+        // sibling, falling back to the frontmost minimized one only if necessary.
+        let item = &mut items[index];
+        if item.token.is_none() || (!window.minimized && (item.minimized || window.focused)) {
+            item.token = Some(window.token);
+            item.name = window.title;
+            item.minimized = window.minimized;
+        }
         if window.focused && !window.minimized {
             focused = Some(index);
         }
@@ -601,5 +608,28 @@ mod tests {
         assert_eq!(items[0].name, "1");
         assert_eq!(items[1].name, "Document");
         assert_eq!(items[1].token, Some(RemoteWindowId(3)));
+    }
+
+    #[test]
+    fn visible_window_takes_priority_over_minimized_sibling() {
+        let window = |token, minimized, focused| SwitchWindow {
+            process: ProcessId(3),
+            token: RemoteWindowId(token),
+            title: format!("Document {token}"),
+            focused,
+            minimized,
+        };
+        for (windows, expected, focused) in [
+            (vec![window(1, false, false), window(2, true, false)], 1, false),
+            (vec![window(1, false, true), window(2, false, false)], 1, true),
+            (vec![window(1, true, false), window(2, true, false)], 2, false),
+        ] {
+            let (items, has_focus) = switch_items(vec![], false, windows);
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].token, Some(RemoteWindowId(expected)));
+            assert_eq!(items[0].name, format!("Document {expected}"));
+            assert_eq!(items[0].minimized, expected == 2);
+            assert_eq!(has_focus, focused);
+        }
     }
 }
