@@ -8,7 +8,7 @@ use viewkit::theme::desktop_metrics::app_switcher::{
     ICON_SIZE, ITEM_HEIGHT, ITEM_WIDTH, PANEL_PADDING,
 };
 
-use crate::platform::{AppInfo, DesktopPlatform, ProcessId};
+use crate::platform::{AppInfo, DesktopPlatform, ProcessId, RemoteWindowId, SwitchWindow};
 use crate::window::DesktopWindows;
 use viewkit::{
     event::{EventContext, EventResult, ViewEvent},
@@ -26,9 +26,67 @@ pub(super) struct Entry {
     pub(super) minimized: bool,
 }
 
+#[derive(Clone)]
+struct SwitchItem {
+    process: ProcessId,
+    token: Option<RemoteWindowId>,
+    name: String,
+    icon: Option<PathBuf>,
+    minimized: bool,
+}
+
+fn switch_items(
+    entries: Vec<Entry>,
+    has_focus: bool,
+    native: Vec<SwitchWindow>,
+) -> (Vec<SwitchItem>, bool) {
+    let mut items = Vec::new();
+    let mut positions = HashMap::<ProcessId, usize>::new();
+    let mut focused = None;
+    for window in native.into_iter().rev() {
+        let index = *positions.entry(window.process).or_insert_with(|| {
+            // A window opened via Workspace may have no Binder catalogue entry.
+            // The title is display text only, never an application identifier.
+            items.push(SwitchItem {
+                process: window.process,
+                name: window.title,
+                icon: None,
+                token: Some(window.token),
+                minimized: true,
+            });
+            items.len() - 1
+        });
+        items[index].minimized &= window.minimized;
+        if window.focused && !window.minimized {
+            focused = Some(index);
+        }
+    }
+    for (ordinal, entry) in entries.into_iter().enumerate() {
+        if let Some(&index) = positions.get(&entry.process) {
+            items[index].name = entry.app.name;
+            items[index].icon = entry.app.icon;
+        } else {
+            if ordinal == 0 && has_focus && focused.is_none() {
+                focused = Some(items.len());
+            }
+            items.push(SwitchItem {
+                process: entry.process,
+                token: None,
+                name: entry.app.name,
+                icon: entry.app.icon,
+                minimized: entry.minimized,
+            });
+        }
+    }
+    if let Some(index) = focused {
+        items[..=index].rotate_right(1);
+    }
+    (items, focused.is_some())
+}
+
 #[derive(Default)]
 pub(crate) struct AppSwitcherState {
-    entries: Vec<Entry>,
+    entries: Vec<SwitchItem>,
     selected: usize,
     open: bool,
 }
@@ -80,7 +138,11 @@ impl<C: View> AppSwitcherLayer<C> {
                 &self.apps,
                 &self.running_apps,
             );
-            state.entries = entries;
+            let Ok(native) = self.platform.borrow().switch_windows() else {
+                return;
+            };
+            let (items, has_focus) = switch_items(entries, has_focus, native);
+            state.entries = items;
             state.open = !state.entries.is_empty();
             state.selected = if backwards {
                 state.entries.len().saturating_sub(1)
@@ -111,8 +173,19 @@ impl<C: View> AppSwitcherLayer<C> {
         };
         self.hovered.set(None);
         if let Some(entry) = entry {
+            if let Some(token) = entry.token {
+                if let Err(error) = self
+                    .platform
+                    .borrow()
+                    .activate_switch_window(entry.process, token)
+                {
+                    binder_error!("failed to activate native window: {error:?}");
+                }
+                return;
+            }
             if let Err(error) = self.platform.borrow().activate_application(entry.process) {
-                binder_error!("failed to activate app {}: {error:?}", entry.app.bundle_id);
+                binder_error!("failed to activate app: {error:?}");
+                return;
             }
             self.windows.update(|desktop| {
                 desktop.activate_process(entry.process);
@@ -178,7 +251,7 @@ impl<C: View> AppSwitcherLayer<C> {
         icon
     }
 
-    fn paint_icon(&self, app: &AppInfo, bounds: Rect, context: &mut PaintContext<'_>) {
+    fn paint_icon(&self, app: &SwitchItem, bounds: Rect, context: &mut PaintContext<'_>) {
         if let Some(path) = app.icon.as_deref()
             && let CachedIcon::Image(image) = self.load_icon(path)
         {
@@ -223,7 +296,7 @@ impl<C: View> View for AppSwitcherLayer<C> {
                 ICON_SIZE,
                 ICON_SIZE,
             );
-            self.paint_icon(&entry.app, icon, context);
+            self.paint_icon(entry, icon, context);
             if entry.minimized {
                 let marker = context.theme.layout.status_marker_size;
                 let offset = (ICON_SIZE - marker * 1.5).max(0.0);
@@ -240,7 +313,7 @@ impl<C: View> View for AppSwitcherLayer<C> {
                         context,
                     );
             }
-            Text::styled(entry.app.name.clone(), TextRole::Caption)
+            Text::styled(entry.name.clone(), TextRole::Caption)
                 .alignment(TextAlignment::Center)
                 .paint(
                     Rect::new(
@@ -498,5 +571,35 @@ mod tests {
                 "selection {selected} has {hits} visible pixels"
             );
         }
+    }
+    #[test]
+    fn native_focus_and_workspace_windows_override_launch_order() {
+        let (layer, _) = layer(2);
+        let (known, _) = running_entries(
+            &layer.platform,
+            &layer.windows,
+            &layer.apps,
+            &layer.running_apps,
+        );
+        let window = |id: u32, focused| SwitchWindow {
+            process: ProcessId(id),
+            token: RemoteWindowId(u64::from(id)),
+            title: "Document".into(),
+            focused,
+            minimized: false,
+        };
+        let (items, has_focus) = switch_items(
+            known,
+            false,
+            vec![window(2, false), window(3, false), window(1, true)],
+        );
+        assert!(has_focus);
+        assert_eq!(
+            items.iter().map(|item| item.process.0).collect::<Vec<_>>(),
+            [1, 3, 2]
+        );
+        assert_eq!(items[0].name, "1");
+        assert_eq!(items[1].name, "Document");
+        assert_eq!(items[1].token, Some(RemoteWindowId(3)));
     }
 }

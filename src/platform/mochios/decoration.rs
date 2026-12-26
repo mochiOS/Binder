@@ -301,11 +301,7 @@ impl DecorationManager {
         }))
     }
 
-    pub(super) fn snapshot(&mut self) -> Result<Option<Vec<NativeWindow>>, DecorationError> {
-        let Some((area, scale)) = self.work_area else {
-            return Ok(None);
-        };
-        let mut reply = [0; wm::MAX_REPLY];
+    fn snapshot_records<'a>(&self, reply: &'a mut [u8; wm::MAX_REPLY]) -> Result<&'a [u8], DecorationError> {
         let request = wm::SNAPSHOT.to_le_bytes();
         let message = syscall_result(syscall::call5(
             syscall::SyscallNumber::IpcCall,
@@ -316,8 +312,39 @@ impl DecorationManager {
             reply.len() as u64,
         ))?;
         let length = (message & 0xffff_ffff) as usize;
-        let records = wm::snapshot_records(reply.get(..length).ok_or(DecorationError(5))?)
-            .ok_or(DecorationError(5))?;
+        wm::snapshot_records(reply.get(..length).ok_or(DecorationError(5))?)
+            .ok_or(DecorationError(5))
+    }
+
+    // The desktop must never acquire tablet presentation leases just to list windows.
+    pub(super) fn switch_windows(&self) -> Result<Vec<crate::platform::SwitchWindow>, DecorationError> {
+        if self.work_area.is_some() {
+            return Ok(Vec::new());
+        }
+        let mut reply = [0; wm::MAX_REPLY];
+        let mut windows = Vec::new();
+        for record in self.snapshot_records(&mut reply)?.chunks_exact(wm::RECORD_LEN) {
+            let info = wm::WindowInfo::decode(record).ok_or(DecorationError(5))?;
+            if info.flags & (wm::PROTECTED | wm::MANAGED) != 0 {
+                continue;
+            }
+            windows.push(crate::platform::SwitchWindow {
+                process: ProcessId(u32::try_from(info.process).map_err(|_| DecorationError(5))?),
+                token: RemoteWindowId(info.token),
+                focused: info.flags & wm::FOCUSED != 0,
+                minimized: info.flags & wm::MINIMIZED != 0,
+                title: info.title.to_owned(),
+            });
+        }
+        Ok(windows)
+    }
+
+    pub(super) fn snapshot(&mut self) -> Result<Option<Vec<NativeWindow>>, DecorationError> {
+        let Some((area, scale)) = self.work_area else {
+            return Ok(None);
+        };
+        let mut reply = [0; wm::MAX_REPLY];
+        let records = self.snapshot_records(&mut reply)?;
         let bounds = self.physical_work_area().ok_or(DecorationError(22))?;
         let mut windows = Vec::new();
         for record in records.chunks_exact(wm::RECORD_LEN) {

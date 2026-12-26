@@ -690,6 +690,24 @@ impl DesktopPlatform for MochiOsPlatform {
         }
     }
 
+    #[cfg(target_os = "mochios")]
+    fn switch_windows(&self) -> Result<Vec<super::SwitchWindow>, PlatformError> {
+        let Some(manager) = &self.decoration_manager else { return Ok(Vec::new()) };
+        manager.switch_windows().map_err(|_| PlatformError::TransportFailure)
+    }
+
+    #[cfg(target_os = "mochios")]
+    fn activate_switch_window(&self, process: ProcessId, token: RemoteWindowId) -> Result<(), PlatformError> {
+        if !self.switch_windows()?.iter().any(|w| w.process == process && w.token == token) {
+            return Err(PlatformError::InvalidResponse);
+        }
+        let activated = self.decoration_manager.as_ref()
+            .ok_or(PlatformError::ServiceUnavailable)?
+            .activate(process)
+            .map_err(|_| PlatformError::PermissionDenied)?;
+        activated.then_some(()).ok_or(PlatformError::InvalidResponse)
+    }
+
     fn native_window_snapshot(
         &mut self,
     ) -> Result<Option<Vec<super::NativeWindow>>, PlatformError> {

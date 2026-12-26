@@ -256,6 +256,16 @@ pub enum PlatformError {
     ProcessTerminationFailed,
 }
 
+/// Read-only switcher data in compositor stacking order, back to front.
+#[derive(Clone, Debug)]
+pub struct SwitchWindow {
+    pub process: ProcessId,
+    pub token: RemoteWindowId,
+    pub focused: bool,
+    pub minimized: bool,
+    pub title: String,
+}
+
 pub trait DesktopPlatform {
     /// Presentation policy from the shell, independent of application identity.
     /// None leaves normal desktop placement in force.
@@ -264,6 +274,14 @@ pub trait DesktopPlatform {
         _area: Option<viewkit::prelude::Rect>,
         _scale_factor: f64,
     ) -> Result<(), PlatformError> {
+        Err(PlatformError::UnsupportedOperation)
+    }
+
+    fn switch_windows(&self) -> Result<Vec<SwitchWindow>, PlatformError> {
+        Ok(Vec::new())
+    }
+
+    fn activate_switch_window(&self, _process: ProcessId, _token: RemoteWindowId) -> Result<(), PlatformError> {
         Err(PlatformError::UnsupportedOperation)
     }
 
