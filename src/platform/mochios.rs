@@ -930,19 +930,6 @@ impl DesktopPlatform for MochiOsPlatform {
         }
     }
 
-    fn set_output_volume(&mut self, level: u8) -> Result<super::VolumeState, PlatformError> {
-        self.system_bar.volume.available = true;
-        self.system_bar.volume.level = level.min(100);
-        self.system_bar.volume.muted = self.system_bar.volume.level == 0;
-        Ok(self.system_bar.volume.clone())
-    }
-
-    fn set_output_muted(&mut self, muted: bool) -> Result<super::VolumeState, PlatformError> {
-        self.system_bar.volume.available = true;
-        self.system_bar.volume.muted = muted;
-        Ok(self.system_bar.volume.clone())
-    }
-
     fn set_network_enabled(&mut self, enabled: bool) -> Result<super::NetworkState, PlatformError> {
         #[cfg(target_os = "mochios")]
         {

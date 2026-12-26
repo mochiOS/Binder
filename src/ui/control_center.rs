@@ -311,11 +311,19 @@ impl<C: View> ControlCenterLayer<C> {
     fn volume_slider_rect(panel:Rect)->Rect{
         Rect::new(panel.origin.x+metrics::CONTROL_PITCH,panel.origin.y+HEADER,metrics::CONTROL_SIZE,metrics::CONTROL_SLIDER_HEIGHT)
     }
+    fn volume_label(&self) -> &'static str {
+        if self.system_bar.get().volume.available {
+            self.language().text("Volume", "音量")
+        } else {
+            self.language().text("Volume unavailable", "音量を調整できません")
+        }
+    }
+
     fn volume_slider(&self, frame:Rect) -> Slider {
         let slider=
         Slider::with_interaction(self.volume_level.binding(), self.volume_interaction.clone())
             .style(SliderStyle::VerticalLevel)
-            .label(self.language().text("Volume", "音量"))
+            .label(self.volume_label())
             .range(0.0..=100.0)
             .step(1.0)
             .enabled(self.system_bar.get().volume.available);
@@ -446,9 +454,13 @@ impl<C: View> ControlCenterLayer<C> {
             Icon::new(symbol)
                 .size(context.theme.layout.control_icon_size)
                 .color(color)
-                .accessibility_label(self.language().text("Volume", "音量"))
+                .accessibility_label(self.volume_label())
                 .paint(icon, context);
         };
+        if !volume.available {
+            paint(context.theme.slider.disabled_label, context);
+            return;
+        }
         paint(context.theme.shell.secondary_text, context);
         // The white level can cut through the symbol at intermediate values.
         let fraction = (self.volume_level.get() / 100.).clamp(0., 1.);
@@ -1476,6 +1488,7 @@ mod tests {
         ) -> Result<crate::platform::VolumeState, crate::platform::PlatformError> {
             Ok(crate::platform::VolumeState {
                 level,
+                available: true,
                 ..Default::default()
             })
         }
@@ -1486,7 +1499,10 @@ mod tests {
             Rectangle::new(),
             State::new(true),
             State::new(false),
-            State::new(SystemBarState::default()),
+            State::new(SystemBarState {
+                volume: crate::platform::VolumeState { available: true, level: 70, muted: false },
+                ..Default::default()
+            }),
             Rc::new(RefCell::new(ControlCenterPreferences::default())),
             Rc::new(RefCell::new(ControlCenterInteraction::default())),
             Rc::new(RefCell::new(TestPlatform)),
@@ -1867,6 +1883,26 @@ mod tests {
         layer.preferences.borrow_mut().grid=Some(Grid::default());
         assert!(layer.ordered_items().is_empty());
         assert!(layer.volume_rect(panel).is_none());
+    }
+
+    #[test]
+    fn absent_audio_backend_does_not_claim_a_volume_or_accept_input() {
+        use viewkit::typography::TextMeasurer;
+        let layer = layer();
+        layer.system_bar.set(SystemBarState::default());
+        assert_eq!(layer.volume_label(), "Volume unavailable");
+        let bounds = Rect::new(0., 0., 800., 600.);
+        let frame = layer.volume_rect(layer.panel(bounds, 0)).unwrap();
+        let theme = Theme::current();
+        let mut measurer = TextMeasurer::new();
+        let mut context = EventContext::new(&theme, &theme.typography, &mut measurer);
+        layer.handle_event(bounds, &ViewEvent::PointerPressed {
+            position: Point::new(frame.origin.x + 12., frame.origin.y + 12.),
+            button: PointerButton::Primary,
+        }, &mut context);
+        assert!(!layer.volume_interaction.is_dragging());
+        assert_eq!(layer.volume_level.get(), 0.);
+        assert!(!layer.system_bar.get().volume.available);
     }
 
     #[test]

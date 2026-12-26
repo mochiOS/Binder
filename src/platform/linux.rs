@@ -374,14 +374,6 @@ impl DesktopPlatform for LinuxPlatform {
         Ok(state)
     }
 
-    fn set_output_volume(&mut self, _level: u8) -> Result<super::VolumeState, PlatformError> {
-        Err(PlatformError::UnsupportedOperation)
-    }
-
-    fn set_output_muted(&mut self, _muted: bool) -> Result<super::VolumeState, PlatformError> {
-        Err(PlatformError::UnsupportedOperation)
-    }
-
     fn set_network_enabled(
         &mut self,
         _enabled: bool,

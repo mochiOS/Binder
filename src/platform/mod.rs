@@ -194,21 +194,11 @@ impl AppInfo {
 
 
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VolumeState {
     pub available: bool,
     pub muted: bool,
     pub level: u8,
-}
-
-impl Default for VolumeState {
-    fn default() -> Self {
-        Self {
-            available: true,
-            muted: false,
-            level: 70,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
