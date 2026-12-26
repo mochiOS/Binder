@@ -10,12 +10,9 @@ const MAX_APP_ITEMS: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ItemAction {
     ToggleInput,
-    ToggleFocus,
     ShowNetwork,
     ShowBattery,
     ShowNotifications,
-    OpenSettings,
-    Lock,
     OpenApplication(String),
     ShowApplicationCard { bundle_id: String, item_id: String },
 }

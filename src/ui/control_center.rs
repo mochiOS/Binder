@@ -13,7 +13,7 @@ use crate::control_center_preferences::{ControlCenterPreferences,Grid,Cell as Sl
 mod layout;
 mod motion;
 use layout::*;
-use crate::platform::{AppInfo, DesktopPlatform, SystemAction, SystemBarState};
+use crate::platform::{AppInfo, DesktopPlatform, SystemBarState};
 use super::app_library::PendingAppActivation;
 use viewkit::{
     animation::VisibilityTransition,
@@ -43,10 +43,8 @@ pub(crate) struct CustomizationItem {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Hit {
-    Edit,
     Back,
     NetworkToggle,
-    Mute,
     Item { id: String },
 }
 
@@ -361,21 +359,6 @@ impl<C: View> ControlCenterLayer<C> {
                 self.system_bar
                     .update_if_changed(|state| state.japanese_input = enabled);
             }
-            ItemAction::ToggleFocus => {
-                let enabled = !self.system_bar.get().notifications.focus_enabled;
-                match self
-                    .platform
-                    .borrow_mut()
-                    .set_notification_focus_enabled(enabled)
-                {
-                    Ok(settings) => {
-                        self.system_bar.update_if_changed(|state| {
-                            state.notifications.focus_enabled = settings.focus_enabled;
-                        });
-                    }
-                    Err(error) => binder_error!("failed to change Focus mode: {error:?}"),
-                }
-            }
             ItemAction::ShowBattery => self.detail.set(Some(ControlCenterDetail::Battery)),
             ItemAction::ShowNotifications => {
                 self.notification_open.set(true);
@@ -410,16 +393,6 @@ impl<C: View> ControlCenterLayer<C> {
                     fallback_title: item.title.clone(),
                 }));
             }
-            ItemAction::OpenSettings => self.open_application(crate::apps::SETTINGS_BUNDLE_ID),
-            ItemAction::Lock => {
-                if let Err(error) = self
-                    .platform
-                    .borrow()
-                    .perform_system_action(SystemAction::LockScreen)
-                {
-                    binder_error!("failed to lock session: {error:?}");
-                }
-            }
             ItemAction::OpenApplication(bundle_id) => self.open_application(bundle_id),
         }
     }
@@ -437,18 +410,6 @@ impl<C: View> ControlCenterLayer<C> {
                     .update_if_changed(|state| state.volume = volume);
             }
             Err(error) => binder_error!("failed to set output volume: {error:?}"),
-        }
-    }
-
-    fn toggle_mute(&self) {
-        let muted = !self.system_bar.get().volume.muted;
-        match self.platform.borrow_mut().set_output_muted(muted) {
-            Ok(volume) => {
-                self.volume_level.set_if_changed(f32::from(volume.level));
-                self.system_bar
-                    .update_if_changed(|state| state.volume = volume);
-            }
-            Err(error) => binder_error!("failed to set output mute: {error:?}"),
         }
     }
 
@@ -1355,12 +1316,10 @@ impl<C: View> ControlCenterLayer<C> {
                 let released = self.hit(bounds, *position);
                 let pressed = self.interaction.borrow_mut().pressed.take();
                 match (pressed, released) {
-                    (Some(Hit::Edit), Some(Hit::Edit)) => self.open_customizer(),
                     (Some(Hit::NetworkToggle),Some(Hit::NetworkToggle))=>{
                         let net=self.system_bar.get().network;
                         if net.available(){self.set_network_enabled(!net.enabled());}
                     }
-                    (Some(Hit::Mute), Some(Hit::Mute)) => self.toggle_mute(),
                     (Some(Hit::Item { id }), Some(Hit::Item { id: released }))
                         if id == released =>
                     {
@@ -1400,6 +1359,7 @@ pub(crate) fn customization_items(apps: &[AppInfo]) -> Vec<CustomizationItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::SystemAction;
     use std::path::PathBuf;
 
     fn app() -> AppInfo {
