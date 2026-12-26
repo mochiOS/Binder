@@ -317,14 +317,14 @@ impl MochiOsPlatform {
             }
         }
 
-        let mut changed = !exited.is_empty();
+        let changed = !exited.is_empty();
         for process_id in exited {
             self.children.remove(&process_id);
             self.exited_processes.push(process_id);
         }
 
         #[cfg(target_os = "mochios")]
-        {
+        let changed = {
             let linux_instances: Vec<(ProcessId, u64)> = self
                 .children
                 .iter()
@@ -349,7 +349,7 @@ impl MochiOsPlatform {
                     }
                 }
             }
-            changed = self.remove_exited_linux_processes(&retained_linux) || changed;
+            let mut changed = self.remove_exited_linux_processes(&retained_linux) || changed;
 
             if self
                 .children
@@ -359,7 +359,8 @@ impl MochiOsPlatform {
                 let live_processes = inspect_live_processes()?;
                 changed = self.remove_exited_kernel_processes(&live_processes) || changed;
             }
-        }
+            changed
+        };
 
         Ok(changed)
     }

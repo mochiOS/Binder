@@ -170,7 +170,7 @@ impl<C: View> StatusAreaLayer<C> {
                     bounds
                         .size
                         .width
-                        .min((super::window_decoration::CONTROLS_WIDTH + OVERLAP_MARGIN)),
+                        .min(super::window_decoration::CONTROLS_WIDTH + OVERLAP_MARGIN),
                     super::window_decoration::TITLE_BAR_HEIGHT,
                 );
                 if !controls.contains(point) {

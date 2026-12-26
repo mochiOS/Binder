@@ -100,7 +100,6 @@ pub(crate) struct DockLayer<C> {
         RefCell<HashMap<crate::window::WindowId, super::launch_failure::LaunchFailureWindowState>>,
     >,
     icon_cache: super::app_icon::AppIcons,
-    backdrop: Cell<Option<(Instant, Rect, Color)>>,
     native_overlap_cache: Cell<Option<(Instant, bool)>>,
     pin_menu: Menu,
     unpin_menu: Menu,
@@ -158,7 +157,6 @@ where
             fast_poll_until,
             launch_failure_states,
             icon_cache: super::app_icon::AppIcons::default(),
-            backdrop: Cell::new(None),
             native_overlap_cache: Cell::new(None),
             pin_menu: Menu::new()
                 .item(MenuItem::new(language.text("Open", "開く")).on_select(move || {
@@ -863,27 +861,6 @@ where
             context.display_list.add_input_region(region);
         }
 
-        let now = Instant::now();
-        let background = if let Some((at, region, color)) = self.backdrop.get()
-            && region == dock
-            && now.saturating_duration_since(at) < Duration::from_millis(100)
-        {
-            color
-        } else {
-            let color = self
-                .platform
-                .borrow()
-                .native_background_color(dock)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| {
-                    context
-                        .display_list
-                        .sample_background(dock, context.theme.shell.window_background)
-                });
-            self.backdrop.set(Some((now, dock, color)));
-            color
-        };
         let material = DockMaterial::for_theme(context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(
@@ -1348,6 +1325,13 @@ mod visibility_tests {
     struct NativeWindowPlatform;
 
     impl DesktopPlatform for NativeWindowPlatform {
+        fn native_background_color(
+            &self,
+            _area: Rect,
+        ) -> Result<Option<Color>, crate::platform::PlatformError> {
+            panic!("the fixed Dock material must not query the compositor for a backdrop")
+        }
+
         fn system_bar_state(
             &self,
         ) -> Result<crate::platform::SystemBarState, crate::platform::PlatformError> {

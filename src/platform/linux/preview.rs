@@ -532,10 +532,7 @@ impl PreviewDesktop {
                                         let press = input.presses.get_mut(&(pid, id)).unwrap();
                                         press.2 = true;
                                         let point = press.1;
-                                        if let Some(remote) = app
-                                            .windows
-                                            .iter()
-                                            .find_map(|(r, l)| (*l == id).then_some(*r))
+                                        if app.windows.values().any(|local| *local == id)
                                         {
                                             self.gestures.push((pid, id, serial, point, edge));
                                             self.dirty = true;
