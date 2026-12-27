@@ -93,7 +93,7 @@ impl View for WindowView {
             ))
             .paint(bounds, context);
 
-        self.content.paint(self.content_bounds(bounds), context);
+        context.paint_window_content(self.content_bounds(bounds), self.content.as_ref());
         let mut bar = self.title_bar_bounds(bounds);
         if self.integrated {
             bar.origin.x += (bar.size.width - window_decoration::CONTROLS_WIDTH).max(0.0);
