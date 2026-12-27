@@ -317,6 +317,23 @@ impl DecorationManager {
     }
 
     // The desktop must never acquire tablet presentation leases just to list windows.
+    pub(super) fn desktop_frames(&self) -> Result<Vec<(ProcessId, u64, wm::Bounds)>, DecorationError> {
+        if self.work_area.is_some() { return Err(DecorationError(11)); }
+        let mut reply = [0; wm::MAX_REPLY];
+        let mut frames = Vec::new();
+        for raw in self.snapshot_records(&mut reply)?.chunks_exact(wm::RECORD_LEN) {
+            let info = wm::WindowInfo::decode(raw).ok_or(DecorationError(5))?;
+            if info.flags & (wm::PROTECTED | wm::MANAGED | wm::RESIZABLE) == wm::RESIZABLE {
+                frames.push((ProcessId(u32::try_from(info.process).map_err(|_| DecorationError(5))?), info.token, info.bounds));
+            }
+        }
+        Ok(frames)
+    }
+
+    pub(super) fn place(&self, window: u64, bounds: wm::Bounds) -> Result<(), DecorationError> {
+        ipc_call_status(self.compositor, &wm::Present { window, bounds, flags: wm::PLACE }.encode())
+    }
+
     pub(super) fn switch_windows(&self) -> Result<Vec<crate::platform::SwitchWindow>, DecorationError> {
         if self.work_area.is_some() {
             return Ok(Vec::new());

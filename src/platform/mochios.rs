@@ -22,6 +22,8 @@ mod context_menu;
 #[cfg(target_os = "mochios")]
 mod decoration;
 #[cfg(any(target_os = "mochios", test))]
+mod resume;
+#[cfg(any(target_os = "mochios", test))]
 mod events;
 #[cfg(any(target_os = "mochios", test))]
 mod launch;
@@ -72,6 +74,8 @@ pub struct MochiOsPlatform {
     recovered: HashMap<ProcessId, String>,
     #[cfg(target_os = "mochios")]
     restored: bool,
+    #[cfg(target_os = "mochios")]
+    desktop_resume: resume::DesktopResume,
     #[cfg(target_os = "mochios")]
     app_launches: launch::ApplicationLaunches,
     #[cfg(target_os = "mochios")]
@@ -129,6 +133,8 @@ impl MochiOsPlatform {
             recovered: HashMap::new(),
             #[cfg(target_os = "mochios")]
             restored: false,
+            #[cfg(target_os = "mochios")]
+            desktop_resume: Default::default(),
             #[cfg(target_os = "mochios")]
             app_launches: launch::ApplicationLaunches::default(),
             #[cfg(target_os = "mochios")]
@@ -1185,6 +1191,8 @@ impl DesktopPlatform for MochiOsPlatform {
         let children_changed = self.reap_exited_children()?;
         #[cfg(target_os = "mochios")]
         let children_changed = self.recover_windows() || children_changed;
+        #[cfg(target_os = "mochios")]
+        if self.restored { self.resume_desktop(); }
         #[cfg(target_os = "mochios")]
         let locale = self.locale.get();
         #[cfg(target_os = "mochios")]
