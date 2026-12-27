@@ -545,7 +545,7 @@ impl<C: View> NotificationCenterLayer<C> {
     fn clear_control(&self) -> Button {
         let button = self
             .control(Hit::Clear, self.language().text("Clear All", "全消去"))
-            .accessibility_label("Clear all notifications");
+            .accessibility_label(self.language().text("Clear all notifications", "通知をすべて消去"));
         if self.is_tablet() {
             button.content_padding(false).content(
                 Icon::new(SymbolName::X)
@@ -596,7 +596,7 @@ impl<C: View> NotificationCenterLayer<C> {
                 let hit = Hit::Remove(*id);
                 let button = self
                     .control(hit, "")
-                    .accessibility_label("Dismiss notification")
+                    .accessibility_label(self.language().text("Dismiss notification", "通知を消去"))
                     .content_padding(false)
                     .content(Icon::new(SymbolName::X).size(if self.is_tablet() {
                         Theme::current().layout.compact_icon_size
@@ -1032,7 +1032,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
         }
         if self.open.get() {
             let mut scope = AccessibilityNode::new(AccessibilityRole::Group, self.frame(bounds));
-            scope.label = Some("Notification Center".into());
+            scope.label = Some(self.language().text("Notification Center", "通知センター").into());
             scope.focus_scope = true;
             context.record_accessibility(scope);
         }
@@ -1095,7 +1095,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                     ),
                     context,
                 );
-            Text::styled("No Notifications", TextRole::Label)
+            Text::styled(self.language().text("No Notifications", "通知はありません"), TextRole::Label)
                 .alignment(TextAlignment::Center)
                 .color(foreground)
                 .paint(

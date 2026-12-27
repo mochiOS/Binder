@@ -796,7 +796,9 @@ fn create_decoration(
     )?;
     token_request(compositor, OP_DAMAGE, surface)?;
 
-    let mut attach = [0u8; 40];
+    let mut attach = [0u8; 44];
+    let status = crate::ui::desktop_metrics::SYSTEM_HEIGHT + metrics::CONTROL_REVEAL_MARGIN as f32;
+    put_u32(&mut attach, 40, (status * style.scale).ceil() as u32)?;
     put_u32(&mut attach, 0, OP_DECOR_ATTACH)?;
     put_u32(&mut attach, 36, dock_inset(style.scale, viewkit::appearance::dock_always_visible()))?;
     put_u64(&mut attach, 4, window)?;
