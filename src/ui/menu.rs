@@ -16,12 +16,13 @@ pub(super) struct ItemInteractions {
     restart: ButtonInteractionState,
     settings: ButtonInteractionState,
     about: ButtonInteractionState,
+    lock_screen: ButtonInteractionState,
     log_out: ButtonInteractionState,
 }
 
 impl ItemInteractions {
     pub(super) fn reset(&self) {
-        for item in [&self.shut_down, &self.sleep, &self.restart, &self.settings, &self.about, &self.log_out] {
+        for item in [&self.shut_down, &self.sleep, &self.restart, &self.settings, &self.about, &self.lock_screen, &self.log_out] {
             item.reset();
         }
     }
@@ -86,6 +87,7 @@ pub(super) fn view(
         }))
         .group()
         .item(MenuItem::new(session_user).enabled(false))
+        .item(action(SystemAction::LockScreen, &items.lock_screen))
         .item(action(SystemAction::LogOut, &items.log_out))
 }
 
