@@ -349,6 +349,14 @@ impl<C: View> View for AppSwitcherLayer<C> {
                 context.request_redraw();
                 EventResult::Consumed
             }
+            ViewEvent::KeyPressed { key: key @ (Key::ArrowLeft | Key::ArrowRight), .. }
+                if self.state.borrow().open => {
+                self.begin_or_advance(*key == Key::ArrowLeft);
+                self.hovered.set(None);
+                context.request_redraw();
+                EventResult::Consumed
+            }
+            ViewEvent::KeyPressed { key: Key::Enter, .. } |
             ViewEvent::KeyReleased { key: Key::Alt, .. } if self.state.borrow().open => {
                 self.finish(true);
                 context.request_redraw();

@@ -59,6 +59,7 @@ impl NotificationBanner {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Hit {
+    Focus,
     Clear,
     Remove(u64),
     Notification(u64),
@@ -424,6 +425,24 @@ impl<C: View> NotificationCenterLayer<C> {
         (panel, amount, next)
     }
 
+    fn language(&self) -> appcore::localization::Language {
+        self.platform.borrow().system_bar_state().ok().and_then(|bar| bar.interface_language)
+            .unwrap_or(appcore::localization::Language::English)
+    }
+
+    fn focus_rect(&self, panel: Rect) -> Rect {
+        let mut rect = self.clear_rect(panel);
+        rect.origin.x -= ui_size::CLEAR_WIDTH + Theme::current().spacing.small;
+        rect.size.width = ui_size::CLEAR_WIDTH;
+        rect
+    }
+
+    fn focus_control(&self) -> Button {
+        let enabled = self.platform.borrow().notification_settings().focus_enabled;
+        let language = self.language();
+        self.control(Hit::Focus, if enabled { language.text("Focus on", "集中オン") } else { language.text("Focus off", "集中オフ") })
+    }
+
     fn clear_rect(&self, panel: Rect) -> Rect {
         if self.is_tablet() {
             let size = Theme::current().controls.touch_height;
@@ -525,7 +544,7 @@ impl<C: View> NotificationCenterLayer<C> {
 
     fn clear_control(&self) -> Button {
         let button = self
-            .control(Hit::Clear, "Clear All")
+            .control(Hit::Clear, self.language().text("Clear All", "全消去"))
             .accessibility_label("Clear all notifications");
         if self.is_tablet() {
             button.content_padding(false).content(
@@ -591,6 +610,12 @@ impl<C: View> NotificationCenterLayer<C> {
 
     fn apply(&self, hit: Hit, notifications: &[UserNotification]) {
         match hit {
+            Hit::Focus => {
+                let enabled = self.platform.borrow().notification_settings().focus_enabled;
+                if let Err(error) = self.platform.borrow_mut().set_notification_focus_enabled(!enabled) {
+                    binder_error!("Failed to change notification focus: {error:?}");
+                }
+            }
             Hit::Clear => {
                 if self.platform.borrow_mut().clear_notifications().is_ok() {
                     self.interaction.scroll.set(0.0);
@@ -648,6 +673,7 @@ impl<C: View> NotificationCenterLayer<C> {
         ) {
             return None;
         }
+        if self.focus_rect(panel).contains(position) { return Some(Hit::Focus); }
         if self.clear_rect(panel).contains(position) && !notifications.is_empty() {
             return Some(Hit::Clear);
         }
@@ -992,7 +1018,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
             .controls
             .borrow_mut()
             .retain(|hit, _| match hit {
-                Hit::Clear => true,
+                Hit::Focus | Hit::Clear => true,
                 Hit::Remove(id) | Hit::Group(id) | Hit::Notification(id) => {
                     notifications.iter().any(|item| item.id == *id)
                 }
@@ -1012,7 +1038,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
         }
         let theme = Theme::current();
         if !self.is_tablet() || !notifications.is_empty() {
-            Text::styled("Notifications", TextRole::TitleSmall)
+            Text::styled(self.language().text("Notifications", "通知"), TextRole::TitleSmall)
                 .color(if self.is_tablet() {
                     Color::WHITE
                 } else {
@@ -1041,6 +1067,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                     context,
                 );
         }
+        self.focus_control().paint(self.focus_rect(panel), context);
         if !notifications.is_empty() {
             self.clear_control().paint(self.clear_rect(panel), context);
         }
@@ -1227,6 +1254,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
         }
         let apps = self.apps.get();
         let mut controls = Vec::new();
+        controls.push((Hit::Focus, self.focus_rect(panel), self.focus_control()));
         if !notifications.is_empty() {
             controls.push((Hit::Clear, self.clear_rect(panel), self.clear_control()));
         }
