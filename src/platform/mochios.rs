@@ -742,7 +742,7 @@ impl DesktopPlatform for MochiOsPlatform {
 
     #[cfg(target_os = "mochios")]
     fn switch_windows(&self) -> Result<Vec<super::SwitchWindow>, PlatformError> {
-        let Some(manager) = &self.decoration_manager else { return Ok(Vec::new()) };
+        let manager = self.decoration_manager.as_ref().ok_or(PlatformError::ServiceUnavailable)?;
         manager.switch_windows().map_err(|_| PlatformError::TransportFailure)
     }
 

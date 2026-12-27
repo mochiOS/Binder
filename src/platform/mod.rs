@@ -255,7 +255,7 @@ pub enum PlatformError {
 }
 
 /// Read-only switcher data in compositor stacking order, back to front.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchWindow {
     pub process: ProcessId,
     pub token: RemoteWindowId,

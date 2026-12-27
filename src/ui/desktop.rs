@@ -96,6 +96,7 @@ pub(crate) fn view(
         window_drag.clone(),
         resize.clone(),
         test_window_states,
+        menu_interaction.logout.clone(),
         Rc::clone(&launch_failure_states),
         Rc::clone(&control_center_preferences),
         control_center_editor_interaction,
@@ -223,10 +224,11 @@ pub(crate) fn view(
         language,
         &menu_interaction.items,
     );
-    let root =
+    let mut root =
         super::popup_menu::PopupMenu::new(
             root, os_menu, menu_open.clone(), control_center_open.clone(), menu_interaction,
         );
+    root.windows = Some(windows.clone());
     let root = super::spotlight::SpotlightLayer::new(
         root,
         spotlight,
@@ -643,6 +645,7 @@ impl View for PlatformRefreshView {
                 (Vec::new(), Vec::new(), Vec::new())
             };
 
+        let mut current = true;
         let active_processes = self.windows.with(DesktopWindows::process_ids);
 
         let (
@@ -683,10 +686,12 @@ impl View for PlatformRefreshView {
                 }
 
                 if let Err(error) = platform.synchronize_applications(&active_processes) {
+                    current = false;
                     binder_error!("failed to synchronize applications: {error:?}",);
                 }
 
                 let system_bar_changed = platform.refresh().unwrap_or_else(|error| {
+                    current = false;
                     binder_error!("failed to refresh platform: {error:?}",);
 
                     false
@@ -702,7 +707,10 @@ impl View for PlatformRefreshView {
                         }
                     }
                     Ok(None) => {}
-                    Err(error) => binder_error!("failed to refresh native windows: {error:?}"),
+                    Err(error) => {
+                        current = false;
+                        binder_error!("failed to refresh native windows: {error:?}");
+                    }
                 }
 
                 if platform.take_content_changed() {
@@ -978,6 +986,9 @@ impl View for PlatformRefreshView {
             }
         }
 
+        if super::logout::dispatch(&self.windows, &self.platform, current) {
+            context.request_redraw_in_at(bounds, Instant::now());
+        }
         self.check_dispatch(now, bounds, context);
         if self.windows.with(|d| !d.closing.is_empty() || d.requested_stop.is_some()
             || !d.restart_after_exit.is_empty()) {

@@ -84,7 +84,18 @@ pub(super) fn view(
         }))
         .group()
         .item(MenuItem::new(session_user).enabled(false))
-        .item(action(SystemAction::LogOut, &items.log_out))
+        .item(MenuItem::with_interaction(language.text("Log Out…", "ログアウト…"), items.log_out.clone())
+            .on_select(move || {
+                menu_open.set(false);
+                let clients = platform.borrow().switch_windows();
+                windows.update(|desktop| {
+                    desktop.open_logout(system_action_label(SystemAction::LogOut, language));
+                    if let Some(prompt) = &mut desktop.logout {
+                        prompt.failed = clients.is_err();
+                        prompt.external = clients.ok().and_then(|mut list| list.pop());
+                    }
+                });
+            }))
 }
 
 pub(super) fn system_action_label(action: SystemAction, language: Language) -> &'static str {

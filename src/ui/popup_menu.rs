@@ -17,6 +17,7 @@ use viewkit::{
 pub(crate) struct PopupMenuInteraction {
     transition: RefCell<VisibilityTransition>,
     presented: Cell<Option<PaintTransform>>,
+    pub(super) logout: super::logout::Controls,
     pub(super) items: super::menu::ItemInteractions,
 }
 
@@ -49,6 +50,7 @@ pub(crate) struct PopupMenu<C> {
     content: C,
     menu: Menu,
 
+    pub(super) windows: Option<State<crate::window::DesktopWindows>>,
     open: State<bool>,
     control_center_open: State<bool>,
     interaction: Rc<PopupMenuInteraction>,
@@ -69,6 +71,7 @@ where
     ) -> Self {
         Self {
             content,
+            windows: None,
             menu,
             open,
             control_center_open,
@@ -161,9 +164,16 @@ where
         event: &ViewEvent,
         context: &mut EventContext<'_>,
     ) -> EventResult {
-        let was_open = self.open.get();
+        // Hand off keyboard capture from the system menu to its confirmation.
+        // An accepted action is dispatched during the next platform refresh.
+        let capture = || self.open.get() || self.windows.as_ref().is_some_and(|windows| {
+            windows.with(|d| d.logout.as_ref().is_some_and(|p| {
+                d.focused == Some(p.id) && p.pending.is_none()
+            }))
+        });
+        let was_open = capture();
         let result = self.handle_input(bounds, event, context);
-        let is_open = self.open.get();
+        let is_open = capture();
         if was_open != is_open {
             context.set_keyboard_capture(is_open || self.control_center_open.get());
         }

@@ -96,11 +96,27 @@ pub struct WindowInteraction {
     pub pressed: Option<WindowControl>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogoutAction {
+    Review(WindowId),
+    Activate(ProcessId, RemoteWindowId),
+    Confirm,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LogoutPrompt {
+    pub id: WindowId,
+    pub external: Option<crate::platform::SwitchWindow>,
+    pub pending: Option<LogoutAction>,
+    pub failed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DesktopWindows {
     pub windows: Vec<DesktopWindow>,
     pub focused: Option<WindowId>,
     next_id: u64,
+    pub(crate) logout: Option<LogoutPrompt>,
     pending_close_requests: Vec<CloseWindowRequest>,
     pub(crate) dispatch_poll: Option<Instant>,
     pub(crate) stall_prompt: Option<(CloseWindowRequest, WindowId)>,
@@ -129,6 +145,7 @@ impl Default for DesktopWindows {
             windows: Vec::new(),
             focused: None,
             next_id: 1,
+            logout: None,
             pending_close_requests: Vec::new(),
             dispatch_poll: None,
             stall_prompt: None,
@@ -224,6 +241,7 @@ impl DesktopWindows {
         // Pointer focus happens in the compositor. Use the same ordering as
         // Binder activation so Alt+Tab finds the previously focused window.
         if let Some(id) = focused_native
+            && !self.logout.as_ref().is_some_and(|prompt| self.focused == Some(prompt.id))
             && (self.focused != Some(id) || self.windows.last().map(|window| window.id) != Some(id))
         {
             self.focus(id);
@@ -338,10 +356,41 @@ impl DesktopWindows {
     }
 
     pub fn open_launch_failure(&mut self, title: &str) -> WindowId {
+        self.open_dialog(apps::LAUNCH_FAILURE_ENTRY, title)
+    }
+
+    pub(crate) fn open_logout(&mut self, title: &str) {
+        let id = self.open_dialog(apps::LOGOUT_ENTRY, title);
+        self.logout = Some(LogoutPrompt { id, external: None, pending: None, failed: false });
+    }
+
+    // Close requests can be refused. Even minimized and closing client
+    // windows count until their disappearance has been confirmed.
+    pub(crate) fn logout_action(&self) -> LogoutAction {
+        if let Some(w) = self.logout.as_ref().and_then(|p| p.external.as_ref()) {
+            return LogoutAction::Activate(w.process, w.token);
+        }
+        self.windows.iter().rev().find(|w| w.process_id.is_some())
+            .map_or(LogoutAction::Confirm, |w| LogoutAction::Review(w.id))
+    }
+
+    pub(crate) fn take_logout_action(&mut self) -> Option<LogoutAction> {
+        let prompt = self.logout.as_mut()?;
+        let action = prompt.pending.take()?;
+        if self.focused != Some(prompt.id)
+            || !self.windows.iter().any(|w| w.id == prompt.id && !w.minimized)
+            || self.logout_action() != action
+        {
+            return None;
+        }
+        Some(action)
+    }
+
+    fn open_dialog(&mut self, renderer: &str, title: &str) -> WindowId {
         if let Some(window) = self
             .windows
             .iter_mut()
-            .find(|window| window.renderer == apps::LAUNCH_FAILURE_ENTRY)
+            .find(|window| window.renderer == renderer)
         {
             window.title = title.to_owned();
             let id = window.id;
@@ -357,7 +406,7 @@ impl DesktopWindows {
             resizable: false,
             minimized: false,
             close_requested: false,
-            renderer: String::from(apps::LAUNCH_FAILURE_ENTRY),
+            renderer: String::from(renderer),
             process_id: None,
             remote_window: None,
             interaction: WindowInteraction::default(),
@@ -625,6 +674,9 @@ impl DesktopWindows {
     }
 
     fn remove_window(&mut self, id: WindowId) {
+        if self.logout.as_ref().is_some_and(|prompt| prompt.id == id) {
+            self.logout = None;
+        }
         let was_focused = self.focused == Some(id);
 
         self.windows.retain(|window| window.id != id);
@@ -705,7 +757,9 @@ impl DesktopWindows {
     }
 
     pub fn has_pending_platform_notifications(&self) -> bool {
-        if !self.pending_close_requests.is_empty() {
+        if self.logout.as_ref().is_some_and(|p| p.pending.is_some())
+            || !self.pending_close_requests.is_empty()
+        {
             return true;
         }
 
@@ -913,6 +967,48 @@ pub struct WindowDrag {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn logout_keeps_hidden_and_closing_clients_until_exit() {
+        let mut d = DesktopWindows::default();
+        let (id, _) = d.open_test(ProcessId(1), "Editor".into(), 640, 480, true);
+        d.windows[0].minimized = true;
+        d.windows[0].close_requested = true;
+        d.open_logout("Log Out");
+        assert_eq!(d.logout_action(), LogoutAction::Review(id));
+        d.logout.as_mut().unwrap().pending = Some(LogoutAction::Review(id));
+        d.close_process(ProcessId(1));
+        assert_eq!(d.logout_action(), LogoutAction::Confirm);
+        assert_eq!(d.take_logout_action(), None);
+    }
+
+    #[test]
+    fn logout_cannot_confirm_over_a_new_application() {
+        let mut d = DesktopWindows::default();
+        d.open_logout("Log Out");
+        let prompt = d.logout.as_ref().unwrap().id;
+        d.logout.as_mut().unwrap().pending = Some(LogoutAction::Confirm);
+        d.open_test(ProcessId(2), "New".into(), 640, 480, true);
+        d.focus(prompt);
+        assert_eq!(d.take_logout_action(), None);
+        d.close(prompt);
+        assert!(d.logout.is_none());
+    }
+
+    #[test]
+    fn logout_is_single_use_and_requires_a_visible_focused_prompt() {
+        let mut d = DesktopWindows::default();
+        d.open_logout("Log Out");
+        d.open_logout("Log Out");
+        assert_eq!(d.windows.len(), 1);
+        for (hidden, expected) in [(true, None), (false, Some(LogoutAction::Confirm))] {
+            d.windows[0].minimized = hidden;
+            d.logout.as_mut().unwrap().pending = Some(LogoutAction::Confirm);
+            assert!(d.has_pending_platform_notifications());
+            assert_eq!(d.take_logout_action(), expected);
+            assert_eq!(d.take_logout_action(), None);
+        }
+    }
+
     #[test]
     fn compositor_focus_changes_preserve_recent_window_order() {
         let mut desktop = DesktopWindows::default();
