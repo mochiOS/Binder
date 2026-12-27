@@ -233,6 +233,7 @@ impl LaunchFailureView {
             }
         }
         Dialog::new()
+            .in_window()
             .accessibility_label(state.heading.clone())
             .content(
                 VStack::new()
