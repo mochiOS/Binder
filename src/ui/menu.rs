@@ -106,7 +106,11 @@ fn system_action_item(
     menu_open: State<bool>,
     interaction: ButtonInteractionState,
 ) -> MenuItem {
-    MenuItem::with_interaction(system_action_label(action, language), interaction).on_select(move || {
+    let item = MenuItem::with_interaction(system_action_label(action, language), interaction);
+    if !action.available() {
+        return item.enabled(false);
+    }
+    item.on_select(move || {
         menu_open.set(false);
 
         if let Err(error) = platform.borrow().perform_system_action(action) {

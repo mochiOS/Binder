@@ -134,6 +134,14 @@ pub enum SystemAction {
     LogOut,
 }
 
+impl SystemAction {
+    // The session service only accepts lock and logout. Host power controls
+    // are not guest session operations.
+    pub(crate) fn available(self) -> bool {
+        matches!(self, Self::LockScreen | Self::LogOut)
+    }
+}
+
 pub use appcore::control_center::{NetworkState, BatteryState};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -692,6 +692,9 @@ fn build_results(
             }
         }
         for &(keywords, symbol, action) in SYSTEM_ACTIONS {
+            if !action.available() {
+                continue;
+            }
             let names = (
                 super::menu::system_action_label(action, Language::English),
                 super::menu::system_action_label(action, Language::Japanese),
@@ -1295,10 +1298,14 @@ mod tests {
         }
         let english = build_results("マウス", &[], &[], Language::English);
         assert_eq!(english[0].title, "Input Settings");
-        let japanese = build_results(" SHUTDOWN ", &[], &[], Language::Japanese);
-        assert_eq!(japanese[0].title, "システム終了");
+        let japanese = build_results(" LOCK ", &[], &[], Language::Japanese);
+        assert_eq!(japanese[0].title, "画面をロック");
         assert_eq!(japanese[0].subtitle, "システム操作");
-        assert!(matches!(japanese[0].action, SearchAction::System(SystemAction::ShutDown)));
+        assert!(matches!(japanese[0].action, SearchAction::System(SystemAction::LockScreen)));
+        for query in ["shutdown", "reboot", "suspend"] {
+            let results = build_results(query, &[], &[], Language::English);
+            assert!(!results.iter().any(|r| matches!(r.action, SearchAction::System(_))));
+        }
         let calculation = build_results("8 + 2", &[], &[], Language::Japanese);
         assert_eq!(calculation[0].subtitle, "計算 · 8 + 2");
     }
