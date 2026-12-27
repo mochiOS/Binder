@@ -339,6 +339,15 @@ impl DecorationManager {
         Ok(windows)
     }
 
+    pub(super) fn stalled_window(&self) -> Option<crate::platform::CloseWindowRequest> {
+        let reply = ipc_call(self.compositor, &wm::WATCH_FOCUS.to_le_bytes()).ok()?;
+        let pid = read_u32(&reply, 4)?;
+        let token = read_u64(&reply, 8)?;
+        (pid > 1 && token != 0).then_some(crate::platform::CloseWindowRequest {
+            process_id: ProcessId(pid), window: RemoteWindowId(token),
+        })
+    }
+
     pub(super) fn snapshot(&mut self) -> Result<Option<Vec<NativeWindow>>, DecorationError> {
         let Some((area, scale)) = self.work_area else {
             return Ok(None);

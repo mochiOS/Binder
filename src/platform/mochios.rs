@@ -67,6 +67,11 @@ pub struct MochiOsPlatform {
     #[cfg(target_os = "mochios")]
     apps: State<Vec<AppInfo>>,
     children: HashMap<ProcessId, ManagedApp>,
+    // Surviving windows belong to the previous shell. They can be focused,
+    // but never acquire child ownership or forced termination rights.
+    recovered: HashMap<ProcessId, String>,
+    #[cfg(target_os = "mochios")]
+    restored: bool,
     #[cfg(target_os = "mochios")]
     app_launches: launch::ApplicationLaunches,
     #[cfg(target_os = "mochios")]
@@ -121,6 +126,9 @@ impl MochiOsPlatform {
             #[cfg(target_os = "mochios")]
             apps: State::new(Vec::new()),
             children: HashMap::new(),
+            recovered: HashMap::new(),
+            #[cfg(target_os = "mochios")]
+            restored: false,
             #[cfg(target_os = "mochios")]
             app_launches: launch::ApplicationLaunches::default(),
             #[cfg(target_os = "mochios")]
@@ -301,6 +309,31 @@ impl MochiOsPlatform {
         self.children
             .iter()
             .find_map(|(process_id, child)| (child.bundle_id == bundle_id).then_some(*process_id))
+            .or_else(|| self.recovered.iter().find_map(|(pid, id)| (id == bundle_id).then_some(*pid)))
+    }
+
+    #[cfg(target_os = "mochios")]
+    fn recover_windows(&mut self) -> bool {
+        if self.restored || self.decoration_manager.is_none() || self.apps.get().is_empty() {
+            return false;
+        }
+        let Ok(windows) = self.switch_windows() else { return false };
+        let Ok(records) = process_records() else { return false };
+        let apps = self.apps.get();
+        let live = decode_live_process_ids(&records, MAX_PROCESS_RECORDS);
+        for record in records.chunks_exact(PROCESS_RECORD_SIZE) {
+            let pid = ProcessId(u64::from_ne_bytes(record[..8].try_into().unwrap()) as u32);
+            if self.children.contains_key(&pid) || !live.contains(&pid)
+                || !windows.iter().any(|w| w.process == pid) {
+                continue;
+            }
+            let name = record[48..].split(|b| *b == 0).next().unwrap_or_default();
+            if let Some(app) = apps.iter().find(|a| a.bundle_id.as_bytes() == name) {
+                self.recovered.insert(pid, app.bundle_id.clone());
+            }
+        }
+        self.restored = true;
+        !self.recovered.is_empty()
     }
 
     fn reap_exited_children(&mut self) -> Result<bool, PlatformError> {
@@ -356,8 +389,12 @@ impl MochiOsPlatform {
                 .children
                 .values()
                 .any(|managed| managed.track_kernel_lifecycle)
+                || !self.recovered.is_empty()
             {
                 let live_processes = inspect_live_processes()?;
+                let previous = self.recovered.len();
+                self.recovered.retain(|pid, _| live_processes.contains(pid));
+                changed |= self.recovered.len() != previous;
                 changed = self.remove_exited_kernel_processes(&live_processes) || changed;
             }
             changed
@@ -447,6 +484,12 @@ fn decode_live_process_ids(buffer: &[u8], record_count: usize) -> HashSet<Proces
 
 #[cfg(target_os = "mochios")]
 fn inspect_live_processes() -> Result<HashSet<ProcessId>, PlatformError> {
+    let records = process_records()?;
+    Ok(decode_live_process_ids(&records, MAX_PROCESS_RECORDS))
+}
+
+#[cfg(target_os = "mochios")]
+fn process_records() -> Result<Vec<u8>, PlatformError> {
     use mochi_user_syscall as syscall;
 
     let mut records = vec![0u8; PROCESS_RECORD_SIZE * MAX_PROCESS_RECORDS];
@@ -459,7 +502,8 @@ fn inspect_live_processes() -> Result<HashSet<ProcessId>, PlatformError> {
     let count = usize::try_from(count)
         .unwrap_or(MAX_PROCESS_RECORDS)
         .min(MAX_PROCESS_RECORDS);
-    Ok(decode_live_process_ids(&records, count))
+    records.truncate(count * PROCESS_RECORD_SIZE);
+    Ok(records)
 }
 
 #[cfg(target_os = "mochios")]
@@ -706,6 +750,11 @@ impl DesktopPlatform for MochiOsPlatform {
             .activate(process)
             .map_err(|_| PlatformError::PermissionDenied)?;
         activated.then_some(()).ok_or(PlatformError::InvalidResponse)
+    }
+
+    #[cfg(target_os = "mochios")]
+    fn stalled_window(&self) -> Option<CloseWindowRequest> {
+        self.decoration_manager.as_ref()?.stalled_window()
     }
 
     fn native_window_snapshot(
@@ -1135,6 +1184,8 @@ impl DesktopPlatform for MochiOsPlatform {
         self.collect_app_launches();
         let children_changed = self.reap_exited_children()?;
         #[cfg(target_os = "mochios")]
+        let children_changed = self.recover_windows() || children_changed;
+        #[cfg(target_os = "mochios")]
         let locale = self.locale.get();
         #[cfg(target_os = "mochios")]
         let (language, zone) = (locale.map(|l| l.0), locale.map(|l| l.1).unwrap_or_default());
@@ -1344,6 +1395,7 @@ impl DesktopPlatform for MochiOsPlatform {
         self.children
             .values()
             .map(|child| child.bundle_id.clone())
+            .chain(self.recovered.values().cloned())
             .collect()
     }
 

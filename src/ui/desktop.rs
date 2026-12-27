@@ -517,6 +517,39 @@ impl PlatformRefreshView {
         }
     }
 
+    fn check_dispatch(&self, now: Instant, bounds: Rect, context: &mut PaintContext<'_>) {
+        if self.windows.with(|d| d.dispatch_poll.is_some_and(|last|
+            now.saturating_duration_since(last) < Duration::from_secs(1))) { return; }
+        let platform = self.platform.borrow();
+        let stalled = platform.stalled_window();
+        let mut changed = false;
+        self.windows.update_for_repaint(|desktop| {
+            desktop.dispatch_poll = Some(now);
+            if let Some((old, id)) = desktop.stall_prompt {
+                if Some(old) == stalled { return; }
+                desktop.stall_prompt = None;
+                if self.launch_failure_states.borrow().get(&id).is_some_and(|s| s.waits_for(old)) {
+                    desktop.close(id);
+                    changed = true;
+                }
+            }
+            if let Some(request) = stalled
+                && !desktop.windows.iter().any(|w| w.renderer == apps::LAUNCH_FAILURE_ENTRY)
+            {
+                self.apps.with(|apps| {
+                    if let Some(app) = apps.iter().find(|app|
+                        platform.process_id_for_bundle(&app.bundle_id) == Some(request.process_id))
+                    {
+                        launch_failure::waiting(app, request, true, desktop, &self.launch_failure_states);
+                        desktop.stall_prompt = desktop.focused.map(|id| (request, id));
+                        changed = true;
+                    }
+                });
+            }
+        });
+        if changed { context.request_redraw_in_at(bounds, now); }
+    }
+
     fn refresh_interval(&self) -> Duration {
         #[cfg(target_os = "linux")]
         if std::env::var_os("MOCHIOS_PREVIEW_APPS").is_some() {
@@ -945,6 +978,7 @@ impl View for PlatformRefreshView {
             }
         }
 
+        self.check_dispatch(now, bounds, context);
         if self.windows.with(|d| !d.closing.is_empty() || d.requested_stop.is_some()
             || !d.restart_after_exit.is_empty()) {
             let before = self.visible_windows_damage();
@@ -952,7 +986,7 @@ impl View for PlatformRefreshView {
                 let mut platform = self.platform.borrow_mut();
                 self.apps.with(|apps| {
                     if let Some((request, bundle, restart)) = desktop.requested_stop.take()
-                        && desktop.has_target(request)
+                        && (desktop.has_target(request) || platform.stalled_window() == Some(request))
                         && let Some(app) = apps.iter().find(|app| app.bundle_id == bundle)
                         && platform.process_id_for_bundle(&bundle) == Some(request.process_id)
                     {
@@ -985,7 +1019,7 @@ impl View for PlatformRefreshView {
                         && let Some(app) = apps.iter().find(|app|
                             platform.process_id_for_bundle(&app.bundle_id) == Some(request.process_id))
                     {
-                        launch_failure::waiting(app, request, desktop, &self.launch_failure_states);
+                        launch_failure::waiting(app, request, false, desktop, &self.launch_failure_states);
                     }
                 });
             });

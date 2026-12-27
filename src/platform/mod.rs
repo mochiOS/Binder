@@ -275,6 +275,8 @@ pub trait DesktopPlatform {
         Err(PlatformError::UnsupportedOperation)
     }
 
+    fn stalled_window(&self) -> Option<CloseWindowRequest> { None }
+
     fn native_window_snapshot(&mut self) -> Result<Option<Vec<NativeWindow>>, PlatformError> {
         Ok(None)
     }

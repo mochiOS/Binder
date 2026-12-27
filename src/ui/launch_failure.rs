@@ -26,6 +26,10 @@ pub(crate) struct LaunchFailureWindowState {
 }
 
 impl LaunchFailureWindowState {
+    pub(super) fn waits_for(&self, request: crate::platform::CloseWindowRequest) -> bool {
+        self.stop.as_ref().is_some_and(|(target, _)| *target == request)
+    }
+
     pub(crate) fn new(app: &AppInfo, error: PlatformError) -> Self {
         Self::for_error(&app.name, Some(error), Language::current())
     }
@@ -133,16 +137,25 @@ pub(super) fn open(
 pub(super) fn waiting(
     app: &AppInfo,
     request: crate::platform::CloseWindowRequest,
+    stalled: bool,
     desktop: &mut DesktopWindows,
     states: &RefCell<HashMap<WindowId, LaunchFailureWindowState>>,
 ) {
     let mut state = LaunchFailureWindowState::default();
     let lang = state.language;
     state.heading = app.name.clone();
-    state.reason = lang.text("Waiting for the window to close.", "ウィンドウが閉じるのを待っています。");
+    state.reason = if stalled {
+        lang.text("The application is not responding.", "アプリが応答していません。")
+    } else {
+        lang.text("Waiting for the window to close.", "ウィンドウが閉じるのを待っています。")
+    };
     state.guidance = lang.text("Check for a save prompt. Forcing the app to quit or restart loses unsaved changes in all its windows.", "保存の確認画面がないかご確認ください。強制終了や再起動をすると、このアプリの全ウィンドウで未保存の変更が失われます。");
     state.stop = Some((request, app.bundle_id.clone()));
-    let id = desktop.open_launch_failure(lang.text("Waiting for application", "終了を待っています"));
+    let id = desktop.open_launch_failure(if stalled {
+        lang.text("Not responding", "応答なし")
+    } else {
+        lang.text("Waiting for application", "終了を待っています")
+    });
     states.borrow_mut().insert(id, state);
 }
 
