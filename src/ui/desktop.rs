@@ -96,7 +96,7 @@ pub(crate) fn view(
         window_drag.clone(),
         resize.clone(),
         test_window_states,
-        menu_interaction.logout.clone(),
+        menu_interaction.session_prompt.clone(),
         Rc::clone(&launch_failure_states),
         Rc::clone(&control_center_preferences),
         control_center_editor_interaction,
@@ -233,6 +233,7 @@ pub(crate) fn view(
         root,
         spotlight,
         Rc::clone(&platform),
+        windows.clone(),
         apps,
         pending_app_activation,
         menu_open,
@@ -986,7 +987,7 @@ impl View for PlatformRefreshView {
             }
         }
 
-        if super::logout::dispatch(&self.windows, &self.platform, current) {
+        if super::session_end::dispatch(&self.windows, &self.platform, current) {
             context.request_redraw_in_at(bounds, Instant::now());
         }
         self.check_dispatch(now, bounds, context);

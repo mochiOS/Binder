@@ -17,7 +17,7 @@ use viewkit::{
 pub(crate) struct PopupMenuInteraction {
     transition: RefCell<VisibilityTransition>,
     presented: Cell<Option<PaintTransform>>,
-    pub(super) logout: super::logout::Controls,
+    pub(super) session_prompt: super::session_end::Controls,
     pub(super) items: super::menu::ItemInteractions,
 }
 
@@ -167,7 +167,7 @@ where
         // Hand off keyboard capture from the system menu to its confirmation.
         // An accepted action is dispatched during the next platform refresh.
         let capture = || self.open.get() || self.windows.as_ref().is_some_and(|windows| {
-            windows.with(|d| d.logout.as_ref().is_some_and(|p| {
+            windows.with(|d| d.session_prompt.as_ref().is_some_and(|p| {
                 d.focused == Some(p.id) && p.pending.is_none()
             }))
         });

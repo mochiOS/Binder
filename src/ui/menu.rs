@@ -45,7 +45,9 @@ pub(super) fn view(
     let settings_menu_open = menu_open.clone();
 
     let action = |action, item: &ButtonInteractionState| {
-        system_action_item(language, action, Rc::clone(&platform), menu_open.clone(), item.clone())
+        system_action_item(
+            language, action, Rc::clone(&platform), windows.clone(), menu_open.clone(), item.clone(),
+        )
     };
     Menu::new()
         .compact()
@@ -84,18 +86,7 @@ pub(super) fn view(
         }))
         .group()
         .item(MenuItem::new(session_user).enabled(false))
-        .item(MenuItem::with_interaction(language.text("Log Out…", "ログアウト…"), items.log_out.clone())
-            .on_select(move || {
-                menu_open.set(false);
-                let clients = platform.borrow().switch_windows();
-                windows.update(|desktop| {
-                    desktop.open_logout(system_action_label(SystemAction::LogOut, language));
-                    if let Some(prompt) = &mut desktop.logout {
-                        prompt.failed = clients.is_err();
-                        prompt.external = clients.ok().and_then(|mut list| list.pop());
-                    }
-                });
-            }))
+        .item(action(SystemAction::LogOut, &items.log_out))
 }
 
 pub(super) fn system_action_label(action: SystemAction, language: Language) -> &'static str {
@@ -111,21 +102,42 @@ pub(super) fn system_action_label(action: SystemAction, language: Language) -> &
 fn system_action_item(
     language: Language,
     action: SystemAction,
-
     platform: Rc<RefCell<dyn DesktopPlatform>>,
-
+    windows: State<DesktopWindows>,
     menu_open: State<bool>,
     interaction: ButtonInteractionState,
 ) -> MenuItem {
-    let item = MenuItem::with_interaction(system_action_label(action, language), interaction);
-    if !action.available() {
+    let label = system_action_label(action, language);
+    let title = if action.ends_session() { format!("{label}…") } else { label.to_owned() };
+    let item = MenuItem::with_interaction(title, interaction);
+    if !platform.borrow().system_action_available(action) {
         return item.enabled(false);
     }
     item.on_select(move || {
         menu_open.set(false);
-
-        if let Err(error) = platform.borrow().perform_system_action(action) {
-            binder_error!("failed to perform {action:?}: {error:?}",);
-        }
+        request_action(&platform, &windows, action, language);
     })
+}
+
+pub(super) fn request_action(
+    platform: &Rc<RefCell<dyn DesktopPlatform>>,
+    windows: &State<DesktopWindows>,
+    action: SystemAction,
+    language: Language,
+) {
+    if !platform.borrow().system_action_available(action) {
+        return;
+    }
+    if action.ends_session() {
+        let clients = platform.borrow().switch_windows();
+        windows.update(|desktop| {
+            desktop.open_session_prompt(action, system_action_label(action, language));
+            if let Some(prompt) = &mut desktop.session_prompt {
+                prompt.failed = clients.is_err();
+                prompt.external = clients.ok().and_then(|mut list| list.pop());
+            }
+        });
+    } else if let Err(error) = platform.borrow().perform_system_action(action) {
+        binder_error!("failed to perform {action:?}: {error:?}",);
+    }
 }

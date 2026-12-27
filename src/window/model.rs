@@ -1,6 +1,6 @@
 use viewkit::theme::component_metrics::placement as ui_size;
 use crate::platform::{
-    CloseWindowRequest, ProcessId, RemoteWindowId, WindowFocusChangedNotification,
+    CloseWindowRequest, ProcessId, RemoteWindowId, SystemAction, WindowFocusChangedNotification,
     WindowResizedNotification,
 };
 use std::cell::RefCell;
@@ -97,17 +97,18 @@ pub struct WindowInteraction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LogoutAction {
+pub(crate) enum SessionDecision {
     Review(WindowId),
     Activate(ProcessId, RemoteWindowId),
-    Confirm,
+    Confirm(SystemAction),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct LogoutPrompt {
+pub(crate) struct SessionPrompt {
+    pub operation: SystemAction,
     pub id: WindowId,
     pub external: Option<crate::platform::SwitchWindow>,
-    pub pending: Option<LogoutAction>,
+    pub pending: Option<SessionDecision>,
     pub failed: bool,
 }
 
@@ -116,7 +117,7 @@ pub struct DesktopWindows {
     pub windows: Vec<DesktopWindow>,
     pub focused: Option<WindowId>,
     next_id: u64,
-    pub(crate) logout: Option<LogoutPrompt>,
+    pub(crate) session_prompt: Option<SessionPrompt>,
     pending_close_requests: Vec<CloseWindowRequest>,
     pub(crate) dispatch_poll: Option<Instant>,
     pub(crate) stall_prompt: Option<(CloseWindowRequest, WindowId)>,
@@ -145,7 +146,7 @@ impl Default for DesktopWindows {
             windows: Vec::new(),
             focused: None,
             next_id: 1,
-            logout: None,
+            session_prompt: None,
             pending_close_requests: Vec::new(),
             dispatch_poll: None,
             stall_prompt: None,
@@ -241,7 +242,7 @@ impl DesktopWindows {
         // Pointer focus happens in the compositor. Use the same ordering as
         // Binder activation so Alt+Tab finds the previously focused window.
         if let Some(id) = focused_native
-            && !self.logout.as_ref().is_some_and(|prompt| self.focused == Some(prompt.id))
+            && !self.session_prompt.as_ref().is_some_and(|prompt| self.focused == Some(prompt.id))
             && (self.focused != Some(id) || self.windows.last().map(|window| window.id) != Some(id))
         {
             self.focus(id);
@@ -359,27 +360,35 @@ impl DesktopWindows {
         self.open_dialog(apps::LAUNCH_FAILURE_ENTRY, title)
     }
 
-    pub(crate) fn open_logout(&mut self, title: &str) {
-        let id = self.open_dialog(apps::LOGOUT_ENTRY, title);
-        self.logout = Some(LogoutPrompt { id, external: None, pending: None, failed: false });
+    pub(crate) fn open_session_prompt(&mut self, operation: SystemAction, title: &str) {
+        if !operation.ends_session() {
+            return;
+        }
+        let id = self.open_dialog(apps::SESSION_END_ENTRY, title);
+        self.session_prompt = Some(SessionPrompt {
+            id, operation, external: None, pending: None, failed: false,
+        });
     }
 
     // Close requests can be refused. Even minimized and closing client
     // windows count until their disappearance has been confirmed.
-    pub(crate) fn logout_action(&self) -> LogoutAction {
-        if let Some(w) = self.logout.as_ref().and_then(|p| p.external.as_ref()) {
-            return LogoutAction::Activate(w.process, w.token);
+    pub(crate) fn session_decision(&self) -> SessionDecision {
+        if let Some(w) = self.session_prompt.as_ref().and_then(|p| p.external.as_ref()) {
+            return SessionDecision::Activate(w.process, w.token);
         }
         self.windows.iter().rev().find(|w| w.process_id.is_some())
-            .map_or(LogoutAction::Confirm, |w| LogoutAction::Review(w.id))
+            .map_or_else(
+                || SessionDecision::Confirm(self.session_prompt.as_ref().expect("active session prompt").operation),
+                |w| SessionDecision::Review(w.id),
+            )
     }
 
-    pub(crate) fn take_logout_action(&mut self) -> Option<LogoutAction> {
-        let prompt = self.logout.as_mut()?;
+    pub(crate) fn take_session_decision(&mut self) -> Option<SessionDecision> {
+        let prompt = self.session_prompt.as_mut()?;
         let action = prompt.pending.take()?;
         if self.focused != Some(prompt.id)
             || !self.windows.iter().any(|w| w.id == prompt.id && !w.minimized)
-            || self.logout_action() != action
+            || self.session_decision() != action
         {
             return None;
         }
@@ -674,8 +683,8 @@ impl DesktopWindows {
     }
 
     fn remove_window(&mut self, id: WindowId) {
-        if self.logout.as_ref().is_some_and(|prompt| prompt.id == id) {
-            self.logout = None;
+        if self.session_prompt.as_ref().is_some_and(|prompt| prompt.id == id) {
+            self.session_prompt = None;
         }
         let was_focused = self.focused == Some(id);
 
@@ -757,7 +766,7 @@ impl DesktopWindows {
     }
 
     pub fn has_pending_platform_notifications(&self) -> bool {
-        if self.logout.as_ref().is_some_and(|p| p.pending.is_some())
+        if self.session_prompt.as_ref().is_some_and(|p| p.pending.is_some())
             || !self.pending_close_requests.is_empty()
         {
             return true;
@@ -968,44 +977,60 @@ pub struct WindowDrag {
 mod tests {
     use super::*;
     #[test]
-    fn logout_keeps_hidden_and_closing_clients_until_exit() {
+    fn session_prompt_keeps_hidden_and_closing_clients_until_exit() {
         let mut d = DesktopWindows::default();
         let (id, _) = d.open_test(ProcessId(1), "Editor".into(), 640, 480, true);
         d.windows[0].minimized = true;
         d.windows[0].close_requested = true;
-        d.open_logout("Log Out");
-        assert_eq!(d.logout_action(), LogoutAction::Review(id));
-        d.logout.as_mut().unwrap().pending = Some(LogoutAction::Review(id));
+        d.open_session_prompt(SystemAction::LogOut, "Log Out");
+        assert_eq!(d.session_decision(), SessionDecision::Review(id));
+        d.session_prompt.as_mut().unwrap().pending = Some(SessionDecision::Review(id));
         d.close_process(ProcessId(1));
-        assert_eq!(d.logout_action(), LogoutAction::Confirm);
-        assert_eq!(d.take_logout_action(), None);
+        assert_eq!(d.session_decision(), SessionDecision::Confirm(SystemAction::LogOut));
+        assert_eq!(d.take_session_decision(), None);
     }
 
     #[test]
-    fn logout_cannot_confirm_over_a_new_application() {
+    fn changing_the_request_invalidates_old_session_confirmation() {
         let mut d = DesktopWindows::default();
-        d.open_logout("Log Out");
-        let prompt = d.logout.as_ref().unwrap().id;
-        d.logout.as_mut().unwrap().pending = Some(LogoutAction::Confirm);
+        for operation in [SystemAction::Restart, SystemAction::ShutDown] {
+            assert!(!operation.available());
+            d.open_session_prompt(SystemAction::LogOut, "Log Out");
+            let stale = d.session_decision();
+            d.open_session_prompt(operation, "Power");
+            assert_eq!(d.windows.len(), 1);
+            d.session_prompt.as_mut().unwrap().pending = Some(stale);
+            assert_eq!(d.take_session_decision(), None);
+            d.session_prompt.as_mut().unwrap().pending = Some(d.session_decision());
+            assert_eq!(d.take_session_decision(), Some(SessionDecision::Confirm(operation)));
+        }
+    }
+
+    #[test]
+    fn session_prompt_cannot_confirm_over_a_new_application() {
+        let mut d = DesktopWindows::default();
+        d.open_session_prompt(SystemAction::LogOut, "Log Out");
+        let prompt = d.session_prompt.as_ref().unwrap().id;
+        d.session_prompt.as_mut().unwrap().pending = Some(SessionDecision::Confirm(SystemAction::LogOut));
         d.open_test(ProcessId(2), "New".into(), 640, 480, true);
         d.focus(prompt);
-        assert_eq!(d.take_logout_action(), None);
+        assert_eq!(d.take_session_decision(), None);
         d.close(prompt);
-        assert!(d.logout.is_none());
+        assert!(d.session_prompt.is_none());
     }
 
     #[test]
-    fn logout_is_single_use_and_requires_a_visible_focused_prompt() {
+    fn session_prompt_is_single_use_and_requires_a_visible_focused_prompt() {
         let mut d = DesktopWindows::default();
-        d.open_logout("Log Out");
-        d.open_logout("Log Out");
+        d.open_session_prompt(SystemAction::LogOut, "Log Out");
+        d.open_session_prompt(SystemAction::LogOut, "Log Out");
         assert_eq!(d.windows.len(), 1);
-        for (hidden, expected) in [(true, None), (false, Some(LogoutAction::Confirm))] {
+        for (hidden, expected) in [(true, None), (false, Some(SessionDecision::Confirm(SystemAction::LogOut)))] {
             d.windows[0].minimized = hidden;
-            d.logout.as_mut().unwrap().pending = Some(LogoutAction::Confirm);
+            d.session_prompt.as_mut().unwrap().pending = Some(SessionDecision::Confirm(SystemAction::LogOut));
             assert!(d.has_pending_platform_notifications());
-            assert_eq!(d.take_logout_action(), expected);
-            assert_eq!(d.take_logout_action(), None);
+            assert_eq!(d.take_session_decision(), expected);
+            assert_eq!(d.take_session_decision(), None);
         }
     }
 

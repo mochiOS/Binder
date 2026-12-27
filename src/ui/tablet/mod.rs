@@ -183,7 +183,7 @@ impl NavigationBar {
 }
 
 pub(crate) struct TabletState {
-    logout: super::logout::Controls,
+    session_prompt: super::session_end::Controls,
     icons: Rc<super::app_icon::AppIcons>,
     layout: HomeLayout,
     layout_editable: bool,
@@ -275,7 +275,7 @@ impl Default for TabletState {
             control_open: State::new(false),
             press: None,
             error: None,
-            logout: Default::default(),
+            session_prompt: Default::default(),
             keyboard_captured: Cell::new(false),
         }
     }
@@ -326,7 +326,7 @@ pub(crate) struct Resources {
 }
 
 pub(crate) struct TabletShell {
-    logout: super::logout::Controls,
+    session_prompt: super::session_end::Controls,
     resources: Resources,
     state: Rc<RefCell<TabletState>>,
     refresh: super::desktop::PlatformRefreshView,
@@ -375,9 +375,9 @@ impl TabletShell {
             resources.failures.clone(),
         );
         let icons = state.borrow().icons.clone();
-        let logout = state.borrow().logout.clone();
+        let session_prompt = state.borrow().session_prompt.clone();
         Self {
-            logout,
+            session_prompt,
             resources,
             state,
             refresh,
@@ -492,7 +492,7 @@ impl TabletShell {
         super::window::content(
             window,
             self.resources.test_states.borrow().get(&window.id).cloned(),
-            &self.logout,
+            &self.session_prompt,
             self.resources.failures.borrow().get(&window.id).cloned(),
             self.resources.windows.clone(),
             self.resources.control_preferences.clone(),

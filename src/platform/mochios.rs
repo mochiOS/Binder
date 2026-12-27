@@ -58,6 +58,8 @@ const LINUX_SERVICE_NAME: &str = "linux.service";
 
 #[allow(unused)]
 pub struct MochiOsPlatform {
+    #[cfg(target_os = "mochios")]
+    power: Option<(bool, bool)>,
     input_mode: viewkit::environment::InputMode,
     system_bar: SystemBarState,
     #[cfg(target_os = "mochios")]
@@ -119,6 +121,8 @@ impl MochiOsPlatform {
 
     pub fn with_context_menu_state(context_menu_state: State<Option<ContextMenuModel>>) -> Self {
         Self {
+            #[cfg(target_os = "mochios")]
+            power: None,
             system_bar: SystemBarState::default(),
             #[cfg(target_os = "mochios")]
             locale: State::new(None),
@@ -707,6 +711,15 @@ impl Default for MochiOsPlatform {
 }
 
 impl DesktopPlatform for MochiOsPlatform {
+    #[cfg(target_os = "mochios")]
+    fn system_action_available(&self, action: SystemAction) -> bool {
+        match action {
+            SystemAction::ShutDown => self.power.is_some_and(|p| p.0),
+            SystemAction::Restart => self.power.is_some_and(|p| p.1),
+            _ => action.available(),
+        }
+    }
+
     fn set_fullscreen_work_area(
         &mut self,
         area: Option<viewkit::prelude::Rect>,
@@ -1011,18 +1024,20 @@ impl DesktopPlatform for MochiOsPlatform {
             return Err(PlatformError::UnsupportedOperation);
         }
         #[cfg(target_os = "mochios")]
-        match action {
-            SystemAction::LockScreen => {
-                request_session_action(mochi_user_platform::session_control::Action::Lock)
-            }
-            SystemAction::LogOut => {
-                request_session_action(mochi_user_platform::session_control::Action::LogOut)?;
+        {
+            use mochi_user_platform::session_control::Action;
+            let request = match action {
+                SystemAction::LockScreen => Action::Lock,
+                SystemAction::LogOut => Action::LogOut,
+                SystemAction::Restart => Action::Restart,
+                SystemAction::ShutDown => Action::ShutDown,
+                SystemAction::Sleep => return Err(PlatformError::UnsupportedOperation),
+            };
+            request_session_action(request)?;
+            if action.ends_session() {
                 viewkit::request_exit();
-                Ok(())
             }
-            SystemAction::Sleep | SystemAction::Restart | SystemAction::ShutDown => {
-                Err(PlatformError::UnsupportedOperation)
-            }
+            Ok(())
         }
     }
 
@@ -1160,12 +1175,21 @@ impl DesktopPlatform for MochiOsPlatform {
             return Ok(false);
         }
 
+        // Do not call the session manager while it waits for shell readiness.
+        #[cfg(target_os = "mochios")]
+        if self.power.is_none() {
+            use mochi_user_platform::session_control::Action;
+            self.power = Some((
+                request_session_action(Action::CanShutDown).is_ok(),
+                request_session_action(Action::CanRestart).is_ok(),
+            ));
+        }
+
         // TODO
         // time.service
         // notification.service
         // network.service
         // audio.service
-        // power.service
         //
         // から状態を取得またはイベントを受信する。
         #[cfg(target_os = "mochios")]

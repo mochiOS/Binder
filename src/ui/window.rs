@@ -142,7 +142,7 @@ pub(crate) fn view(
     window: &DesktopWindow,
     focused: bool,
     test_state: Option<test::TestWindowState>,
-    logout: &super::logout::Controls,
+    session_prompt: &super::session_end::Controls,
     launch_failure_state: Option<launch_failure::LaunchFailureWindowState>,
     windows: State<crate::window::DesktopWindows>,
     control_center_preferences: Rc<RefCell<ControlCenterPreferences>>,
@@ -154,7 +154,7 @@ pub(crate) fn view(
     let content = content(
         window,
         test_state,
-        logout,
+        session_prompt,
         launch_failure_state,
         windows,
         control_center_preferences,
@@ -184,7 +184,7 @@ pub(crate) fn view(
 pub(super) fn content(
     window: &DesktopWindow,
     test_state: Option<test::TestWindowState>,
-    logout: &super::logout::Controls,
+    session_prompt: &super::session_end::Controls,
     launch_failure_state: Option<launch_failure::LaunchFailureWindowState>,
     windows: State<crate::window::DesktopWindows>,
     control_center_preferences: Rc<RefCell<ControlCenterPreferences>>,
@@ -194,7 +194,11 @@ pub(super) fn content(
     apps: State<Vec<AppInfo>>,
 ) -> Box<dyn View + 'static> {
     match window.renderer.as_str() {
-        apps::LOGOUT_ENTRY => Box::new(super::logout::view(window.id, windows, logout)),
+        apps::SESSION_END_ENTRY
+            if windows.with(|d| d.session_prompt.as_ref().is_some_and(|p| p.id == window.id)) =>
+        {
+            Box::new(super::session_end::view(window.id, windows, session_prompt))
+        }
         apps::ABOUT_ENTRY => Box::new(about::view()),
         apps::LAUNCH_FAILURE_ENTRY => Box::new(launch_failure::view(
             launch_failure_state.unwrap_or_default(),

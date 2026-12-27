@@ -135,8 +135,11 @@ pub enum SystemAction {
 }
 
 impl SystemAction {
-    // The session service only accepts lock and logout. Host power controls
-    // are not guest session operations.
+    pub(crate) fn ends_session(self) -> bool {
+        matches!(self, Self::LogOut | Self::Restart | Self::ShutDown)
+    }
+
+    // Power operations require explicit support from the guest session service.
     pub(crate) fn available(self) -> bool {
         matches!(self, Self::LockScreen | Self::LogOut)
     }
@@ -337,6 +340,10 @@ pub trait DesktopPlatform {
 
     fn set_network_enabled(&mut self, _enabled: bool) -> Result<NetworkState, PlatformError> {
         Err(PlatformError::UnsupportedOperation)
+    }
+
+    fn system_action_available(&self, action: SystemAction) -> bool {
+        action.available()
     }
 
     fn perform_system_action(&self, action: SystemAction) -> Result<(), PlatformError>;

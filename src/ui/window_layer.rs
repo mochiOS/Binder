@@ -54,7 +54,7 @@ pub(crate) fn window_work_area(bounds: Rect, pinned: bool) -> Rect {
 
 pub(crate) struct WindowLayer<C> {
     content: C,
-    logout: super::logout::Controls,
+    session_prompt: super::session_end::Controls,
     windows: State<DesktopWindows>,
     drag: State<Option<WindowDrag>>,
     resize: State<Option<WindowResize>>,
@@ -85,7 +85,7 @@ where
         drag: State<Option<WindowDrag>>,
         resize: State<Option<WindowResize>>,
         test_window_states: Rc<RefCell<HashMap<crate::window::WindowId, TestWindowState>>>,
-        logout: super::logout::Controls,
+        session_prompt: super::session_end::Controls,
         launch_failure_states: Rc<
             RefCell<
                 HashMap<crate::window::WindowId, super::launch_failure::LaunchFailureWindowState>,
@@ -103,7 +103,7 @@ where
             drag,
             resize,
             test_window_states,
-            logout,
+            session_prompt,
             launch_failure_states,
             control_center_preferences,
             control_center_editor_interaction,
@@ -135,7 +135,7 @@ where
             window,
             focused,
             self.test_state(window),
-            &self.logout,
+            &self.session_prompt,
             self.launch_failure_states.borrow().get(&window.id).cloned(),
             self.windows.clone(),
             Rc::clone(&self.control_center_preferences),
@@ -602,7 +602,7 @@ where
                     desktop_window,
                     focused,
                     self.test_state(desktop_window),
-                    &self.logout,
+                    &self.session_prompt,
                     self.launch_failure_states
                         .borrow()
                         .get(&desktop_window.id)

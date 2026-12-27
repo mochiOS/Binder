@@ -144,6 +144,7 @@ pub(crate) struct SpotlightLayer<C> {
     content: C,
     state: Rc<RefCell<SpotlightState>>,
     platform: Rc<RefCell<dyn DesktopPlatform>>,
+    windows: State<crate::window::DesktopWindows>,
     apps: State<Vec<AppInfo>>,
     pending_activation: Rc<RefCell<super::app_library::PendingAppActivation>>,
     menu_open: State<bool>,
@@ -161,6 +162,7 @@ impl<C: View> SpotlightLayer<C> {
         content: C,
         state: Rc<RefCell<SpotlightState>>,
         platform: Rc<RefCell<dyn DesktopPlatform>>,
+        windows: State<crate::window::DesktopWindows>,
         apps: State<Vec<AppInfo>>,
         pending_activation: Rc<RefCell<super::app_library::PendingAppActivation>>,
         menu_open: State<bool>,
@@ -172,6 +174,7 @@ impl<C: View> SpotlightLayer<C> {
             content,
             state,
             platform,
+            windows,
             apps,
             pending_activation,
             menu_open,
@@ -235,7 +238,8 @@ impl<C: View> SpotlightLayer<C> {
     fn results(&self) -> Vec<SearchResult> {
         let state = self.state.borrow();
         self.apps.with(|apps| {
-            build_results(&state.search.value(), apps, state.file_index.files(), self.language)
+            build_results(&state.search.value(), apps, state.file_index.files(), self.language,
+                |action| self.platform.borrow().system_action_available(action))
         })
     }
 
@@ -479,10 +483,11 @@ impl<C: View> SpotlightLayer<C> {
                 self.close(context);
             }
             SearchAction::System(action) => {
-                if let Err(error) = self.platform.borrow().perform_system_action(action) {
-                    binder_error!("Spotlight system action failed: {error:?}");
-                }
                 self.close(context);
+                super::menu::request_action(&self.platform, &self.windows, action, self.language);
+                if action.ends_session() && self.windows.with(|d| d.session_prompt.is_some()) {
+                    context.set_keyboard_capture(true);
+                }
             }
             SearchAction::Calculation(value) => {
                 let mut state = self.state.borrow_mut();
@@ -661,6 +666,7 @@ fn build_results(
     apps: &[AppInfo],
     files: &[PathBuf],
     language: Language,
+    available: impl Fn(SystemAction) -> bool,
 ) -> Vec<SearchResult> {
     let normalized = query.trim().to_lowercase();
     let mut results = Vec::new();
@@ -692,14 +698,11 @@ fn build_results(
             }
         }
         for &(keywords, symbol, action) in SYSTEM_ACTIONS {
-            if !action.available() {
-                continue;
-            }
             let names = (
                 super::menu::system_action_label(action, Language::English),
                 super::menu::system_action_label(action, Language::Japanese),
             );
-            if matches_names(&normalized, names, keywords) {
+            if matches_names(&normalized, names, keywords) && available(action) {
                 results.push(SearchResult {
                     title: language.text(names.0, names.1).into(),
                     subtitle: language.text("System Action", "システム操作").into(),
@@ -1002,7 +1005,7 @@ mod tests {
         let layer = SpotlightLayer::new(
             Rectangle::new(),
             state.clone(),
-            Rc::new(RefCell::new(Platform)),
+            Rc::new(RefCell::new(Platform)), State::new(Default::default()),
             State::new(Vec::new()),
             Rc::new(RefCell::new(
                 super::super::app_library::PendingAppActivation::default(),
@@ -1055,7 +1058,7 @@ mod tests {
         }));
         let catalog = State::new(Vec::new());
         let layer = SpotlightLayer::new(
-            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)), catalog.clone(),
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)), State::new(Default::default()), catalog.clone(),
             Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default())),
             State::new(false), State::new(false), State::new(false), State::new(false),
         );
@@ -1106,7 +1109,7 @@ mod tests {
         };
         let activation = Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default()));
         let layer = SpotlightLayer::new(
-            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)),
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)), State::new(Default::default()),
             State::new(vec![edit]), activation.clone(),
             State::new(false), State::new(false), State::new(false), State::new(false),
         );
@@ -1135,7 +1138,7 @@ mod tests {
     fn material_docked_results_keep_the_gap_and_rounded_hits_outside_both_surfaces() {
         let state = Rc::new(RefCell::new(SpotlightState::default()));
         let layer = SpotlightLayer::new(
-            Rectangle::new(), state, Rc::new(RefCell::new(Platform)),
+            Rectangle::new(), state, Rc::new(RefCell::new(Platform)), State::new(Default::default()),
             State::new(Vec::new()),
             Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default())),
             State::new(false), State::new(false), State::new(false), State::new(false),
@@ -1179,7 +1182,7 @@ mod tests {
         let apps = State::new(vec![edit.clone()]);
         let activation = Rc::new(RefCell::new(PendingAppActivation::default()));
         let layer = || SpotlightLayer::new(
-            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)),
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)), State::new(Default::default()),
             apps.clone(), activation.clone(),
             State::new(false), State::new(false), State::new(false), State::new(false),
         );
@@ -1226,7 +1229,7 @@ mod tests {
         }).collect::<Vec<_>>();
         let activation = Rc::new(RefCell::new(super::super::app_library::PendingAppActivation::default()));
         let layer = SpotlightLayer::new(
-            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)),
+            Rectangle::new(), state.clone(), Rc::new(RefCell::new(Platform)), State::new(Default::default()),
             State::new(apps), activation.clone(),
             State::new(false), State::new(false), State::new(false), State::new(false),
         ).with_language(Language::Japanese);
@@ -1290,23 +1293,26 @@ mod tests {
     #[test]
     fn searches_both_languages_and_displays_the_current_locale() {
         for query in ["文字サイズ", "ボタンの輪郭", "  TEXT SIZE  "] {
-            let results = build_results(query, &[], &[], Language::Japanese);
+            let results = build_results(query, &[], &[], Language::Japanese, SystemAction::available);
             assert!(results.iter().any(|result|
                 result.title == "アクセシビリティ"
                     && result.subtitle == "設定を開く"
                     && matches!(result.action, SearchAction::Settings)));
         }
-        let english = build_results("マウス", &[], &[], Language::English);
+        let english = build_results("マウス", &[], &[], Language::English, SystemAction::available);
         assert_eq!(english[0].title, "Input Settings");
-        let japanese = build_results(" LOCK ", &[], &[], Language::Japanese);
+        let japanese = build_results(" LOCK ", &[], &[], Language::Japanese, SystemAction::available);
         assert_eq!(japanese[0].title, "画面をロック");
         assert_eq!(japanese[0].subtitle, "システム操作");
         assert!(matches!(japanese[0].action, SearchAction::System(SystemAction::LockScreen)));
         for query in ["shutdown", "reboot", "suspend"] {
-            let results = build_results(query, &[], &[], Language::English);
+            let results = build_results(query, &[], &[], Language::English, SystemAction::available);
             assert!(!results.iter().any(|r| matches!(r.action, SearchAction::System(_))));
         }
-        let calculation = build_results("8 + 2", &[], &[], Language::Japanese);
+        let restart = build_results("reboot", &[], &[], Language::English,
+            |action| action == SystemAction::Restart);
+        assert!(matches!(restart[0].action, SearchAction::System(SystemAction::Restart)));
+        let calculation = build_results("8 + 2", &[], &[], Language::Japanese, SystemAction::available);
         assert_eq!(calculation[0].subtitle, "計算 · 8 + 2");
     }
 
@@ -1325,6 +1331,6 @@ mod tests {
                 resources: Vec::new(),
             })
             .collect::<Vec<_>>();
-        assert_eq!(build_results("app", &apps, &[], Language::English).len(), MAX_RESULTS);
+        assert_eq!(build_results("app", &apps, &[], Language::English, SystemAction::available).len(), MAX_RESULTS);
     }
 }

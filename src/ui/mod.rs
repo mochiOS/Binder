@@ -13,7 +13,7 @@ pub(crate) mod desktop_metrics;
 pub(crate) mod dock;
 mod dock_material;
 pub(crate) mod launch_failure;
-mod logout;
+mod session_end;
 pub(crate) mod menu;
 pub(crate) mod notification_center;
 pub(crate) mod popup_menu;
