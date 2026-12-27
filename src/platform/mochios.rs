@@ -1285,6 +1285,22 @@ impl DesktopPlatform for MochiOsPlatform {
         std::mem::take(&mut self.app_launch_failures)
     }
 
+    #[cfg(target_os = "mochios")]
+    fn stop_managed_app(&mut self, pid: ProcessId, bundle: &str) -> Result<(), PlatformError> {
+        let child = self.children.get(&pid).ok_or(PlatformError::ServiceUnavailable)?;
+        if pid.0 <= 1 || !child.track_kernel_lifecycle || child.linux_instance.is_some()
+            || child.bundle_id != bundle || !inspect_live_processes()?.contains(&pid)
+        {
+            return Err(PlatformError::PermissionDenied);
+        }
+        let endpoint = mochi_user_platform::handle::inherited(mochios_posix_protocol::CONTROL_HANDLE_KEY)
+            .map_err(|_| PlatformError::ServiceUnavailable)?;
+        let client = mochios_posix_client::Client::new(
+            mochios_posix_client::SyscallEndpointTransport::new(endpoint),
+        );
+        client.send_signal(i64::from(pid.0), mochios_posix_protocol::SIGNAL_KILL).map_err(|_| PlatformError::ProcessTerminationFailed)
+    }
+
     fn launch_app(&mut self, app: &AppInfo) -> Result<AppLaunch, PlatformError> {
         if let Some(process_id) = self.process_for_bundle(&app.bundle_id) {
             return Ok(AppLaunch::Ready(process_id));

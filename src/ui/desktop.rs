@@ -945,6 +945,55 @@ impl View for PlatformRefreshView {
             }
         }
 
+        if self.windows.with(|d| !d.closing.is_empty() || d.requested_stop.is_some()
+            || !d.restart_after_exit.is_empty()) {
+            let before = self.visible_windows_damage();
+            self.windows.update_for_repaint(|desktop| {
+                let mut platform = self.platform.borrow_mut();
+                self.apps.with(|apps| {
+                    if let Some((request, bundle, restart)) = desktop.requested_stop.take()
+                        && desktop.has_target(request)
+                        && let Some(app) = apps.iter().find(|app| app.bundle_id == bundle)
+                        && platform.process_id_for_bundle(&bundle) == Some(request.process_id)
+                    {
+                        match platform.stop_managed_app(request.process_id, &bundle) {
+                            Ok(()) if restart => desktop.restart_after_exit.push((request.process_id, bundle, now)),
+                            Ok(()) => {}
+                            Err(error) => launch_failure::open(app, error, desktop, &self.launch_failure_states),
+                        }
+                    }
+                    for (pid, bundle, started) in std::mem::take(&mut desktop.restart_after_exit) {
+                        match platform.process_id_for_bundle(&bundle) {
+                            Some(current) if current == pid => {
+                                if now.saturating_duration_since(started).as_secs() < 10 {
+                                    desktop.restart_after_exit.push((pid, bundle, started));
+                                } else if let Some(app) = apps.iter().find(|app| app.bundle_id == bundle) {
+                                    launch_failure::open(app, crate::platform::PlatformError::ProcessTerminationFailed, desktop, &self.launch_failure_states);
+                                }
+                            }
+                            None => {
+                                if let Some(app) = apps.iter().find(|app| app.bundle_id == bundle)
+                                    && let Err(error) = platform.launch_app(app)
+                                {
+                                    launch_failure::open(app, error, desktop, &self.launch_failure_states);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(request) = desktop.overdue_close(now)
+                        && let Some(app) = apps.iter().find(|app|
+                            platform.process_id_for_bundle(&app.bundle_id) == Some(request.process_id))
+                    {
+                        launch_failure::waiting(app, request, desktop, &self.launch_failure_states);
+                    }
+                });
+            });
+            if let Some(dirty) = Self::window_change_damage(before, self.visible_windows_damage()) {
+                context.request_redraw_in_at(dirty, Instant::now());
+            }
+        }
+
         let mut failed_registrations = Vec::new();
 
         if !registrations.is_empty() {

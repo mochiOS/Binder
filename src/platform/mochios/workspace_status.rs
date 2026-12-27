@@ -13,6 +13,25 @@ pub(super) fn read() -> Snapshot {
     use crate::platform::ControlCenterCardRow;
     use mochi_user_platform::workspace;
 
+    // The sole workspace worker owns the hysteresis latch. Never send
+    // synchronous notification IPC from the shell's paint loop.
+    std::thread_local! {
+        static WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if let Some(free) = mochi_user_syscall::memory::available_mib() {
+        WARNED.with(|warned| {
+            if free >= 128 {
+                warned.set(false);
+            } else if free < 64 && !warned.replace(true) {
+                let lang = appcore::localization::Language::current();
+                let _ = appcore::notification::UserNotification::new(
+                    "org.mochios.binder", lang.text("Low memory", "空きメモリが少なくなっています"),
+                ).body(lang.text("Save your work and close unused applications.",
+                    "作業を保存し、使っていないアプリを終了してください。")).deliver();
+            }
+        });
+    }
+
     Snapshot {
         cards: workspace::control_center_cards().ok().map(|cards| cards.into_iter()
             .map(|card| ControlCenterCard {

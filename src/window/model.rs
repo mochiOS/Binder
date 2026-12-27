@@ -102,6 +102,9 @@ pub struct DesktopWindows {
     pub focused: Option<WindowId>,
     next_id: u64,
     pending_close_requests: Vec<CloseWindowRequest>,
+    pub(crate) closing: Vec<(CloseWindowRequest, Instant)>,
+    pub(crate) requested_stop: Option<(CloseWindowRequest, String, bool)>,
+    pub(crate) restart_after_exit: Vec<(ProcessId, String, Instant)>,
     reported_sizes: HashMap<(ProcessId, RemoteWindowId), (u32, u32)>,
     reported_focus: HashMap<(ProcessId, RemoteWindowId), bool>,
     fitted_windows: HashSet<WindowId>,
@@ -125,6 +128,9 @@ impl Default for DesktopWindows {
             focused: None,
             next_id: 1,
             pending_close_requests: Vec::new(),
+            closing: Vec::new(),
+            requested_stop: None,
+            restart_after_exit: Vec::new(),
             reported_sizes: HashMap::new(),
             reported_focus: HashMap::new(),
             fitted_windows: HashSet::new(),
@@ -425,10 +431,36 @@ impl DesktopWindows {
     }
 
     pub fn take_pending_close_requests(&mut self) -> Vec<CloseWindowRequest> {
-        std::mem::take(&mut self.pending_close_requests)
+        let requests = std::mem::take(&mut self.pending_close_requests);
+        for &request in &requests {
+            if !self.closing.iter().any(|(pending, _)| *pending == request) {
+                self.closing.push((request, Instant::now()));
+            }
+        }
+        requests
+    }
+
+    pub(crate) fn has_target(&self, request: CloseWindowRequest) -> bool {
+        self.windows.iter().any(|window| window.process_id == Some(request.process_id)
+            && window.remote_window == Some(request.window))
+    }
+
+    pub(crate) fn overdue_close(&mut self, now: Instant) -> Option<CloseWindowRequest> {
+        let windows = &self.windows;
+        self.closing.retain(|(request, _)| windows.iter().any(|w|
+            w.process_id == Some(request.process_id) && w.remote_window == Some(request.window)));
+        if windows.iter().any(|w| w.renderer == apps::LAUNCH_FAILURE_ENTRY) {
+            return None;
+        }
+        let index = self.closing.iter().position(|(_, since)|
+            now.saturating_duration_since(*since).as_secs() >= 8)?;
+        let request = self.closing.remove(index).0;
+        self.cancel_close_request(request.process_id, request.window);
+        Some(request)
     }
 
     pub fn cancel_close_request(&mut self, process_id: ProcessId, remote_window: RemoteWindowId) {
+        self.closing.retain(|(r, _)| r.process_id != process_id || r.window != remote_window);
         if let Some(window) = self.windows.iter_mut().find(|window| {
             window.process_id == Some(process_id) && window.remote_window == Some(remote_window)
         }) {
@@ -909,6 +941,28 @@ mod tests {
         snapshot[1].focused = true;
         assert!(desktop.synchronize_native(&snapshot));
         assert_eq!(recent_processes(&desktop), [72, 71, 73]);
+    }
+
+    #[test]
+    fn slow_close_tracks_the_exact_window_and_never_forces_exit() {
+        let mut desktop = DesktopWindows::default();
+        let (id, token) = desktop.open_test(ProcessId(41), "Test".into(), 500, 300, true);
+        desktop.close(id);
+        let request = desktop.take_pending_close_requests()[0];
+        let now = desktop.closing[0].1;
+        assert_eq!(desktop.overdue_close(now), None);
+        let later = now + std::time::Duration::from_secs(9);
+        assert_eq!(desktop.overdue_close(later), Some(request));
+        assert_eq!(desktop.overdue_close(later), None);
+        assert!(desktop.requested_stop.is_none());
+        desktop.close(id);
+        desktop.take_pending_close_requests();
+        desktop.cancel_close_request(ProcessId(41), token);
+        assert_eq!(desktop.overdue_close(later), None);
+        desktop.close(id);
+        desktop.take_pending_close_requests();
+        desktop.close_remote(ProcessId(41), token);
+        assert_eq!(desktop.overdue_close(later), None);
     }
 
     #[test]

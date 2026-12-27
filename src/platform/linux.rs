@@ -737,6 +737,16 @@ impl DesktopPlatform for LinuxPlatform {
         std::mem::take(&mut self.preview.borrow_mut().titles)
     }
 
+    fn stop_managed_app(&mut self, pid: ProcessId, bundle: &str) -> Result<(), PlatformError> {
+        if self.preview.borrow().process_id(bundle) == Some(pid) {
+            return self.preview.borrow_mut().stop_managed(pid);
+        }
+        if !self.children.get(&pid).is_some_and(|child| child.bundle_id == bundle) {
+            return Err(PlatformError::PermissionDenied);
+        }
+        self.terminate_child(pid)
+    }
+
     fn process_id_for_bundle(&self, bundle_id: &str) -> Option<ProcessId> {
         if let Some(pid) = self.preview.borrow().process_id(bundle_id) {
             return Some(pid);

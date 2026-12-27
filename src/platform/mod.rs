@@ -480,6 +480,10 @@ pub trait DesktopPlatform {
         Vec::new()
     }
 
+    fn stop_managed_app(&mut self, _pid: ProcessId, _bundle: &str) -> Result<(), PlatformError> {
+        Err(PlatformError::UnsupportedOperation)
+    }
+
     fn launch_app(&mut self, _app: &AppInfo) -> Result<AppLaunch, PlatformError> {
         Err(PlatformError::UnsupportedOperation)
     }

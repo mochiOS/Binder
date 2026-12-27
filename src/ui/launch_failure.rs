@@ -18,6 +18,9 @@ pub(crate) struct LaunchFailureWindowState {
     reason: &'static str,
     guidance: &'static str,
     code: Option<u64>,
+    stop: Option<(crate::platform::CloseWindowRequest, String)>,
+    force: ButtonInteractionState,
+    restart: ButtonInteractionState,
     dismiss: ButtonInteractionState,
     scroll: ScrollState,
 }
@@ -33,7 +36,15 @@ impl LaunchFailureWindowState {
             Some(PlatformError::PermissionDenied) => Some(1),
             _ => None,
         };
-        let (reason, guidance) = match (error, code) {
+        let (reason, guidance) = match (error.clone(), code) {
+            (Some(PlatformError::ProcessTerminationFailed), _) => (
+                language.text("Unable to stop this application.", "アプリを終了できませんでした。"),
+                language.text("Check the application before trying again.", "アプリの状態を確認してください。"),
+            ),
+            (_, Some(12)) => (
+                language.text("Memory is running low.", "空きメモリが不足しています。"),
+                language.text("Close other applications and try again.", "ほかのアプリを終了してからもう一度開いてください。"),
+            ),
             (Some(PlatformError::AppLaunchBusy), _) => (
                 language.text(
                     "Several applications are still starting.",
@@ -75,24 +86,28 @@ impl LaunchFailureWindowState {
                 ),
             ),
         };
-        let heading = match language {
+        let heading = if error == Some(PlatformError::ProcessTerminationFailed) {
+            app.to_owned()
+        } else { match language {
             Language::English => format!("Could not open {app}"),
             Language::Japanese => format!("「{app}」を開けません"),
-        };
+        }};
         Self {
             language,
             heading,
             reason,
             guidance,
             code,
+            stop: None,
+            force: ButtonInteractionState::new(),
+            restart: ButtonInteractionState::new(),
             dismiss: ButtonInteractionState::new(),
             scroll: ScrollState::new(),
         }
     }
 
     pub(crate) fn window_title(&self) -> &'static str {
-        self.language
-            .text("Unable to Open Application", "アプリを開けません")
+        self.language.text("Application", "アプリ")
     }
 }
 
@@ -113,6 +128,22 @@ pub(super) fn open(
     let state = LaunchFailureWindowState::new(app, error);
     let window_id = desktop.open_launch_failure(state.window_title());
     states.borrow_mut().insert(window_id, state);
+}
+
+pub(super) fn waiting(
+    app: &AppInfo,
+    request: crate::platform::CloseWindowRequest,
+    desktop: &mut DesktopWindows,
+    states: &RefCell<HashMap<WindowId, LaunchFailureWindowState>>,
+) {
+    let mut state = LaunchFailureWindowState::default();
+    let lang = state.language;
+    state.heading = app.name.clone();
+    state.reason = lang.text("Waiting for the window to close.", "ウィンドウが閉じるのを待っています。");
+    state.guidance = lang.text("Check for a save prompt. Forcing the app to quit or restart loses unsaved changes in all its windows.", "保存の確認画面がないかご確認ください。強制終了や再起動をすると、このアプリの全ウィンドウで未保存の変更が失われます。");
+    state.stop = Some((request, app.bundle_id.clone()));
+    let id = desktop.open_launch_failure(lang.text("Waiting for application", "終了を待っています"));
+    states.borrow_mut().insert(id, state);
 }
 
 pub(crate) fn view(
@@ -168,10 +199,26 @@ impl LaunchFailureView {
         let id = self.window_id;
         let button = Button::with_interaction_and_label(
             state.dismiss.clone(),
-            state.language.text("Close", "閉じる"),
+            if state.stop.is_some() { state.language.text("Wait", "待つ") }
+            else { state.language.text("Close", "閉じる") },
         )
         .style(ButtonStyle::Primary)
         .on_click(move || confirm.update(|desktop| desktop.close(id)));
+        let mut actions = HStack::new().distribution(StackDistribution::End).gap(StackGap::Small);
+        if let Some((request, bundle)) = &state.stop {
+            for (restart, interaction, label) in [
+                (true, state.restart.clone(), state.language.text("Restart", "再起動")),
+                (false, state.force.clone(), state.language.text("Force Quit", "強制終了")),
+            ] {
+                let windows = self.windows.clone();
+                let target = (*request, bundle.clone(), restart);
+                actions = actions.child(Button::with_interaction_and_label(interaction, label)
+                    .on_click(move || windows.update(|desktop| {
+                        desktop.requested_stop = Some(target.clone());
+                        desktop.close(id);
+                    })));
+            }
+        }
         Dialog::new()
             .accessibility_label(state.heading.clone())
             .content(
@@ -185,9 +232,7 @@ impl LaunchFailureView {
                             .flex_grow(1.0),
                     )
                     .child(
-                        HStack::new()
-                            .distribution(StackDistribution::End)
-                            .child(button),
+                        actions.child(button),
                     ),
             )
             .on_dismiss(move || dismiss.update(|desktop| desktop.close(id)))

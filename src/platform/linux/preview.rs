@@ -809,6 +809,12 @@ impl PreviewDesktop {
         self.panels = active;
     }
 
+    pub(super) fn stop_managed(&mut self, pid: ProcessId) -> Result<(), PlatformError> {
+        // Leave reaping and window removal to the normal exit observer.
+        self.children.get_mut(&pid).ok_or(PlatformError::ServiceUnavailable)?
+            .child.kill().map_err(|_| PlatformError::ProcessTerminationFailed)
+    }
+
     fn terminate(&mut self, pid: ProcessId) {
         self.decorations.retain(|(p, _), _| *p != pid);
         self.pending_decorations.retain(|(p, _), _| *p != pid);
