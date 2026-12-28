@@ -1,3 +1,4 @@
+pub const DISK_UTILITY_BUNDLE_ID: &str = "org.mochios.disk-utility";
 pub const SETTINGS_BUNDLE_ID: &str = "org.mochios.settings";
 pub const ABOUT_ENTRY: &str = "internal:about";
 pub const CONTROL_CENTER_EDITOR_ENTRY: &str = "internal:control-center-editor";

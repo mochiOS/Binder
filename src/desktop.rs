@@ -199,6 +199,38 @@ impl App for BinderApp {
         self.platform.borrow_mut().first_frame_presented();
         #[cfg(target_os = "mochios")]
         match crate::startup_preferences::load(
+            {
+                let apps = self.apps.clone();
+                let pending = self.pending_app_activation.clone();
+                move || {
+                    let lang = appcore::localization::Language::current();
+                    let pending = pending.clone();
+                    let apps = apps.clone();
+                    viewkit::request_confirmation_window(
+                        lang.text("Data is read-only", "データ領域は読み取り専用です"),
+                        lang.text(
+                            "You can open files, but you cannot save changes here. If another writable location is available, copy important files there.",
+                            "ファイルは開けますが、変更や設定を保存できません。別の保存先があれば、大切なファイルをコピーしてください。",
+                        ),
+                        lang.text("Open Disk Utility", "ディスクユーティリティを開く"),
+                        lang.text("Close", "閉じる"),
+                        move || {
+                            let disk = apps.with(|items| items.iter()
+                                .find(|app| app.bundle_id == crate::apps::DISK_UTILITY_BUNDLE_ID).cloned());
+                            if let Some(app) = disk {
+                                pending.borrow_mut().queue(app);
+                            } else {
+                                viewkit::request_alert_window(
+                                    lang.text("Disk Utility is unavailable", "ディスクユーティリティを開けません"),
+                                    lang.text("Try opening Disk Utility from the App Library later.", "しばらくしてからアプリ一覧でディスクユーティリティを開いてください。"),
+                                    || {},
+                                );
+                            }
+                        },
+                        || {},
+                    );
+                }
+            },
             self.dock_preferences.clone(),
             Rc::clone(&self.control_center_preferences),
             (self.shell_mode == crate::shell::ShellMode::Tablet).then(|| Rc::clone(&self.tablet)),
