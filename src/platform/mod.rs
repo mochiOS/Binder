@@ -147,6 +147,49 @@ impl SystemAction {
 
 pub use appcore::control_center::{NetworkState, BatteryState};
 
+/// Icon identity belongs to the application catalogue. Painting a cached
+/// launcher row must not send a filesystem request on each frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppIcon {
+    pub path: PathBuf,
+    stamp: Option<FileStamp>,
+}
+
+impl AppIcon {
+    pub fn discover(path: PathBuf) -> Self {
+        let stamp = FileStamp::read(&path);
+        Self { path, stamp }
+    }
+
+    pub fn still_current(&self) -> bool {
+        self.stamp.is_some() && self.stamp == FileStamp::read(&self.path)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    identity: (u64, u64),
+}
+impl FileStamp {
+    fn read(path: &std::path::Path) -> Option<Self> {
+        let metadata = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let identity = (0, 0);
+        Some(Self {
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+            identity,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppInfo {
     pub root: PathBuf,
@@ -156,7 +199,7 @@ pub struct AppInfo {
     pub developer: String,
     pub entry: String,
     pub description: String,
-    pub icon: Option<PathBuf>,
+    pub icon: Option<AppIcon>,
     pub resources: Vec<PathBuf>,
 }
 

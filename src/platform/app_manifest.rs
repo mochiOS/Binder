@@ -18,7 +18,7 @@ pub(super) fn parse(app_root: &Path, content: &str) -> Option<AppInfo> {
         icon: application
             .get("icon")
             .and_then(Value::as_str)
-            .map(|path| app_root.join(path)),
+            .map(|path| super::AppIcon::discover(app_root.join(path))),
         resources: strings(application, "resources")
             .map(|path| app_root.join(path))
             .collect(),
@@ -108,7 +108,7 @@ vendor = "mochiOS"
         assert_eq!(settings.bundle_id, "org.mochios.settings");
         assert_eq!(settings.name, "Settings");
         assert_eq!(settings.entry, "entry.elf");
-        assert_eq!(settings.icon, Some(app_root.join("appicon.png")));
+        assert_eq!(settings.icon.map(|icon| icon.path), Some(app_root.join("appicon.png")));
         assert_eq!(
             settings.resources,
             [

@@ -71,7 +71,7 @@ fn switch_items(
     for (ordinal, entry) in entries.into_iter().enumerate() {
         if let Some(&index) = positions.get(&entry.process) {
             items[index].name = entry.app.name;
-            items[index].icon = entry.app.icon;
+            items[index].icon = entry.app.icon.map(|icon| icon.path);
         } else {
             if ordinal == 0 && has_focus && focused.is_none() {
                 focused = Some(items.len());
@@ -80,7 +80,7 @@ fn switch_items(
                 process: entry.process,
                 token: None,
                 name: entry.app.name,
-                icon: entry.app.icon,
+                icon: entry.app.icon.map(|icon| icon.path),
                 minimized: entry.minimized,
             });
         }

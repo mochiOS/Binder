@@ -739,7 +739,7 @@ where
                     .color(RectangleColor::Custom(material.app_library_icon_tile))
                     .radius(CornerRadius::Custom(enclosing_radius(cell, icon)))
                     .paint(cell, context);
-                if let Some(path) = app.icon.as_deref()
+                if let Some(path) = app.icon.as_ref()
                     && let Some(image) = self.icon_cache.load(path, icon, context.scale_factor())
                 {
                     super::app_icon::paint(image, icon, context);

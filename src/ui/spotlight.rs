@@ -486,7 +486,7 @@ impl<C: View> SpotlightLayer<C> {
         context: &mut PaintContext<'_>,
     ) {
         if let SearchAction::Application(app) = &result.action {
-            if let Some(path) = app.icon.as_deref()
+            if let Some(path) = app.icon.as_ref()
                 && let Some(icon) = icons.load(path, bounds, context.scale_factor())
             {
                 super::app_icon::paint(icon, bounds, context);

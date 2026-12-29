@@ -1941,7 +1941,7 @@ mod tests {
         let apps = read_apps_from(&root);
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].name, "Alpha");
-        assert_eq!(apps[0].icon, Some(alpha.join("icon.png")));
+        assert_eq!(apps[0].icon.clone().map(|icon| icon.path), Some(alpha.join("icon.png")));
         assert_eq!(apps[1].name, "Zeta");
         assert_eq!(apps[1].entry, apps::TEST_ENTRY);
 

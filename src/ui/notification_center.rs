@@ -906,7 +906,7 @@ impl<C: View> NotificationCenterLayer<C> {
         let text_width = (card.origin.x + card.size.width - metrics.padding - text_x).max(0.0);
         let app = self.app(notification, apps);
         let painted_icon = app
-            .and_then(|application| application.icon.as_deref())
+            .and_then(|application| application.icon.as_ref())
             .and_then(|path| self.icon_cache.load(path,icon_bounds,context.scale_factor()))
             .map(|icon| {
                 super::app_icon::paint(icon,icon_bounds,context);

@@ -582,7 +582,7 @@ where
     }
 
     fn paint_icon(icons: &mut super::app_icon::IconBatch<'_>, app: &AppInfo, bounds: Rect, context: &mut PaintContext<'_>) {
-        if let Some(path) = app.icon.as_deref()
+        if let Some(path) = app.icon.as_ref()
             && let Some(image) = icons.load_at_size(path, 72)
         {
             super::app_icon::paint(image, bounds, context);

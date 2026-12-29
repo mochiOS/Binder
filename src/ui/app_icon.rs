@@ -1,14 +1,13 @@
 //! Application icon presentation owned by the desktop, using ViewKit's
 //! continuous-corner image clipping rather than a separate mask implementation.
 
-use viewkit::theme::desktop_metrics::app_icon::{RADIUS_RATIO};
+use crate::platform::AppIcon;
+use viewkit::theme::desktop_metrics::app_icon::RADIUS_RATIO;
 use std::sync::{OnceLock, mpsc};
 use viewkit::dispatch::UiSubscription;
 use std::{
     cell::RefCell,
-    path::{Path, PathBuf},
     rc::Rc,
-    time::SystemTime,
 };
 
 const FALLBACK_APP_ICON_SVG: &[u8] = include_bytes!("../../resources/appicon.svg");
@@ -28,35 +27,11 @@ pub(crate) struct AppIcons {
     pending: Rc<RefCell<Option<UiSubscription>>>,
 }
 
-type IconKey = (PathBuf, u32, FileStamp);
+type IconKey = (AppIcon, u32);
 
 pub(super) struct IconBatch<'a> {
     owner: &'a AppIcons,
     missing: Vec<IconKey>,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct FileStamp {
-    size: u64,
-    modified: Option<SystemTime>,
-    identity: (u64, u64),
-}
-impl FileStamp {
-    fn read(path: &Path) -> Option<Self> {
-        let metadata = std::fs::metadata(path).ok()?;
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            (metadata.dev(), metadata.ino())
-        };
-        #[cfg(not(unix))]
-        let identity = (0, 0);
-        Some(Self {
-            size: metadata.len(),
-            modified: metadata.modified().ok(),
-            identity,
-        })
-    }
 }
 
 fn raster_size(bounds: Rect, scale: f64) -> u32 {
@@ -90,16 +65,16 @@ impl AppIcons {
     }
 
     /// Loads a bounded, physical-size raster shared by desktop presentations.
-    pub(super) fn load(&self, path: &Path, bounds: Rect, scale: f64) -> Option<ImageData> {
+    pub(super) fn load(&self, path: &AppIcon, bounds: Rect, scale: f64) -> Option<ImageData> {
         self.load_at_size(path, raster_size(bounds, scale))
     }
 
     /// Preserve a caller's existing raster resolution while sharing its lifetime.
-    pub(super) fn load_at_size(&self, path: &Path, size: u32) -> Option<ImageData> {
+    pub(super) fn load_at_size(&self, path: &AppIcon, size: u32) -> Option<ImageData> {
         if !(1..=1024).contains(&size) {
             return None;
         }
-        let key = (path.to_path_buf(), size, FileStamp::read(path)?);
+        let key = (path.clone(), size);
         if let Some(hit) = self.lookup(&key) {
             return hit;
         }
@@ -144,13 +119,15 @@ impl AppIcons {
     }
 }
 
-fn decode_icon(path: &Path, size: u32) -> Option<ImageData> {
-    if path.extension().is_some_and(|e| e == "svg") {
+fn decode_icon(source: &AppIcon, size: u32) -> Option<ImageData> {
+    let path = &source.path;
+    let image = if path.extension().is_some_and(|e| e == "svg") {
         SvgData::from_path(path).ok()
             .and_then(|svg| ImageData::from_svg(&svg, size, size).ok())
     } else {
         ImageData::thumbnail_from_path(path, size, size).ok()
-    }
+    }?;
+    source.still_current().then_some(image)
 }
 
 fn decode_batch(jobs: Vec<IconKey>) -> Vec<(IconKey, Option<ImageData>)> {
@@ -158,30 +135,30 @@ fn decode_batch(jobs: Vec<IconKey>) -> Vec<(IconKey, Option<ImageData>)> {
     let mut remaining_bytes = 4 * 1024 * 1024;
     let mut images = Vec::new();
     for key in jobs.into_iter().take(32) {
-        let (path, size, stamp) = &key;
+        let (path, size) = &key;
         let cost = size * size * 4;
         if cost > remaining_bytes {
             break;
         }
         remaining_bytes -= cost;
         let image = decode_icon(path, *size);
-        if FileStamp::read(path).as_ref() == Some(stamp) {
-            images.push((key, image));
-        }
+        // A replacement will get its own catalogue key. A negative entry
+        // prevents retries for the obsolete key while awaiting that update.
+        images.push((key, image));
     }
     images
 }
 
 impl IconBatch<'_> {
-    pub(super) fn load(&mut self, path: &Path, bounds: Rect, scale: f64) -> Option<ImageData> {
+    pub(super) fn load(&mut self, path: &AppIcon, bounds: Rect, scale: f64) -> Option<ImageData> {
         self.load_at_size(path, raster_size(bounds, scale))
     }
 
-    pub(super) fn load_at_size(&mut self, path: &Path, size: u32) -> Option<ImageData> {
+    pub(super) fn load_at_size(&mut self, path: &AppIcon, size: u32) -> Option<ImageData> {
         if !(1..=1024).contains(&size) {
             return None;
         }
-        let key = (path.to_path_buf(), size, FileStamp::read(path)?);
+        let key = (path.clone(), size);
         if let Some(hit) = self.owner.lookup(&key) {
             return hit;
         }
@@ -268,6 +245,7 @@ pub(super) fn paint(image: ImageData, bounds: Rect, context: &mut PaintContext<'
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{path::PathBuf, time::SystemTime};
     struct Directory(PathBuf);
     impl Directory {
         fn new() -> Self {
@@ -298,21 +276,27 @@ mod tests {
         let directory = Directory::new();
         let path = directory.svg("icon.svg", "red");
         let owner = AppIcons::default();
-        let before = owner.clone().load_at_size(&path, 72).unwrap();
+        let original = AppIcon::discover(path.clone());
+        let before = owner.clone().load_at_size(&original, 72).unwrap();
         let rebuilt = owner.clone();
-        assert_eq!(rebuilt.load_at_size(&path, 72).unwrap(), before);
+        assert_eq!(rebuilt.load_at_size(&AppIcon::discover(path.clone()), 72).unwrap(), before);
         let replacement = directory.svg("replacement.svg", "tan");
         assert_eq!(
             std::fs::metadata(&path).unwrap().len(),
             std::fs::metadata(&replacement).unwrap().len()
         );
         std::fs::rename(replacement, &path).unwrap();
-        let after = rebuilt.load_at_size(&path, 72).unwrap();
+        // A paint between scans must use the same catalogue snapshot even
+        // if the underlying file has already changed.
+        assert_eq!(rebuilt.load_at_size(&original, 72).unwrap(), before);
+        let replacement = AppIcon::discover(path.clone());
+        assert_ne!(original, replacement);
+        let after = rebuilt.load_at_size(&replacement, 72).unwrap();
         assert_ne!(after, before);
         assert_ne!(after.premultiplied_rgba8(), before.premultiplied_rgba8());
-        assert_eq!(owner.load_at_size(&path, 72).unwrap(), after);
+        assert_eq!(owner.load_at_size(&AppIcon::discover(path.clone()), 72).unwrap(), after);
         std::fs::remove_file(&path).unwrap();
-        assert!(owner.load_at_size(&path, 72).is_none());
+        assert!(owner.load_at_size(&AppIcon::discover(path.clone()), 72).is_none());
     }
     #[test]
     fn visible_icons_are_deduplicated_and_replacements_do_not_use_old_keys() {
@@ -321,21 +305,21 @@ mod tests {
         let owner = AppIcons::default();
         let mut batch = owner.batch();
         for _ in 0..2 {
-            assert!(batch.load_at_size(&path, 72).is_none());
+            assert!(batch.load_at_size(&AppIcon::discover(path.clone()), 72).is_none());
         }
         assert_eq!(batch.missing.len(), 1);
         assert!(owner.entries.borrow().is_empty());
         let replacement = directory.svg("replacement.svg", "tan");
         std::fs::rename(replacement, &path).unwrap();
-        assert!(decode_batch(batch.missing).is_empty());
+        assert!(decode_batch(batch.missing).pop().unwrap().1.is_none());
         let mut next = owner.batch();
-        assert!(next.load_at_size(&path, 72).is_none());
+        assert!(next.load_at_size(&AppIcon::discover(path.clone()), 72).is_none());
         let mut images = decode_batch(next.missing);
         let (key, image) = images.pop().unwrap();
         let expected = image.clone().unwrap();
         AppIcons::insert(&mut owner.entries.borrow_mut(), key, image);
         let mut cached = owner.batch();
-        assert_eq!(cached.load_at_size(&path, 72).unwrap(), expected);
+        assert_eq!(cached.load_at_size(&AppIcon::discover(path.clone()), 72).unwrap(), expected);
         assert!(cached.missing.is_empty());
     }
 
@@ -346,12 +330,12 @@ mod tests {
         std::fs::write(&path, b"invalid").unwrap();
         let owner = AppIcons::default();
         let mut batch = owner.batch();
-        assert!(batch.load_at_size(&path, 72).is_none());
+        assert!(batch.load_at_size(&AppIcon::discover(path.clone()), 72).is_none());
         let (key, image) = decode_batch(batch.missing).pop().unwrap();
         assert!(image.is_none());
         AppIcons::insert(&mut owner.entries.borrow_mut(), key, image);
         let mut next = owner.batch();
-        assert!(next.load_at_size(&path, 72).is_none());
+        assert!(next.load_at_size(&AppIcon::discover(path.clone()), 72).is_none());
         assert!(next.missing.is_empty());
     }
 
@@ -361,7 +345,7 @@ mod tests {
         let cache = AppIcons::default();
         for i in 0..20 {
             let path = directory.svg(&format!("{i}.svg"), "red");
-            assert!(cache.load_at_size(&path, 512).is_some());
+            assert!(cache.load_at_size(&AppIcon::discover(path.clone()), 512).is_some());
         }
         let entries = cache.entries.borrow();
         assert!(entries.len() <= 64);
@@ -403,7 +387,7 @@ mod tests {
                 developer: String::new(),
                 entry: String::new(),
                 description: String::new(),
-                icon,
+                icon: icon.map(AppIcon::discover),
                 resources: Vec::new(),
             };
             let mut actual = DisplayList::new();
