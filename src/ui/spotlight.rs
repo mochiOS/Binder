@@ -480,14 +480,14 @@ impl<C: View> SpotlightLayer<C> {
     }
 
     fn paint_result_icon(
-        &self,
+        icons: &mut super::app_icon::IconBatch<'_>,
         result: &SearchResult,
         bounds: Rect,
         context: &mut PaintContext<'_>,
     ) {
         if let SearchAction::Application(app) = &result.action {
             if let Some(path) = app.icon.as_deref()
-                && let Some(icon) = self.icon_cache.load(path, bounds, context.scale_factor())
+                && let Some(icon) = icons.load(path, bounds, context.scale_factor())
             {
                 super::app_icon::paint(icon, bounds, context);
                 return;
@@ -582,6 +582,7 @@ impl<C: View> View for SpotlightLayer<C> {
         let mut list = AccessibilityNode::new(AccessibilityRole::List, layout.viewport);
         list.label = Some(self.language.text("Search results", "検索結果").into());
         context.record_accessibility(list);
+        let mut icons = self.icon_cache.batch();
         for row in &layout.rows {
             let result = &results[row.index];
             let is_selected = row.index == selected;
@@ -608,7 +609,7 @@ impl<C: View> View for SpotlightLayer<C> {
                 icon_side,
                 icon_side,
             );
-            self.paint_result_icon(result, icon, context);
+            Self::paint_result_icon(&mut icons, result, icon, context);
             Text::styled(result.title.as_str(), TextRole::Label)
                 .accessibility_hidden(true)
                 .color(if is_selected { theme.list.selected_foreground } else { theme.list.foreground })
@@ -618,6 +619,7 @@ impl<C: View> View for SpotlightLayer<C> {
                 .color(theme.list.secondary_foreground)
                 .paint(row.caption, context);
         }
+        icons.submit();
     }
 
     fn handle_event(

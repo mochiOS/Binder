@@ -581,9 +581,9 @@ where
         }
     }
 
-    fn paint_icon(&self, app: &AppInfo, bounds: Rect, context: &mut PaintContext<'_>) {
+    fn paint_icon(icons: &mut super::app_icon::IconBatch<'_>, app: &AppInfo, bounds: Rect, context: &mut PaintContext<'_>) {
         if let Some(path) = app.icon.as_deref()
-            && let Some(image) = self.icon_cache.load_at_size(path, 72)
+            && let Some(image) = icons.load_at_size(path, 72)
         {
             super::app_icon::paint(image, bounds, context);
             return;
@@ -641,6 +641,7 @@ where
         self.search_field().paint(search, context);
         let mut keyboard = self.interaction.keyboard.borrow_mut();
         keyboard.targets.clear();
+        let mut icons = self.icon_cache.batch();
 
         for pinned in [false, true] {
             let ids = self.indices(pinned);
@@ -702,7 +703,7 @@ where
                     (Rect::new(x + ui_size::LABEL_INSET, y + (h - size) * 0.5, size, size),
                      Rect::new(x + ui_size::LABEL_LEFT, y, (w - ui_size::LABEL_RESERVED).max(0.0), h))
                 };
-                self.paint_icon(app, icon, context);
+                Self::paint_icon(&mut icons, app, icon, context);
                 let text = Text::styled(app.name.clone(), if pinned { TextRole::Caption } else { TextRole::Body })
                     .single_line(true).center_visible_ink(true).accessibility_hidden(true);
                 let text = if pinned { text.alignment(TextAlignment::Center) } else { text };
@@ -718,6 +719,7 @@ where
             }
             context.display_list.push(viewkit::draw_command::DrawCommand::PopClip);
         }
+        icons.submit();
         if offset > 0.0 {
             context.display_list.push(viewkit::draw_command::DrawCommand::PopClip);
         }
