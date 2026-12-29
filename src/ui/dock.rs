@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::{desktop_metrics as metrics, dock_material::{DockMaterial, enclosing_radius}};
 use appcore::localization::Language;
 use crate::dock_preferences::DockPreferences;
-use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
+use crate::platform::{AppInfo, DesktopPlatform};
 
 use crate::window::{DesktopWindows, ProcessActivation};
 use viewkit::{
@@ -644,38 +644,13 @@ where
         self.hovered.set(None);
         self.pointer.set(None);
 
-        let running_process = self.platform.borrow().process_id_for_bundle(&app.bundle_id);
-        let process_id = match running_process {
-            Some(process_id) => process_id,
-            None => match self.platform.borrow_mut().launch_app(&app) {
-                Ok(launch) => {
-                    self.fast_poll_until
-                        .set(Some(Instant::now() + Duration::from_secs(5)));
-                    match launch {
-                        AppLaunch::Ready(process_id) => process_id,
-                        AppLaunch::Starting => return Some(ProcessActivation::NoWindow),
-                    }
-                }
-                Err(error) => {
-                    self.windows.update(|desktop| {
-                        super::launch_failure::open(&app, error, desktop, &self.launch_failure_states);
-                    });
-                    return None;
-                }
-            },
-        };
-
-        if running_process.is_some()
-            && let Err(error) = self.platform.borrow().activate_application(process_id)
-        {
-            binder_error!("failed to activate app {}: {error:?}", app.bundle_id);
-        }
-
-        let mut activation = ProcessActivation::NoWindow;
-        self.windows.update(|desktop| {
-            activation = desktop.activate_process(process_id);
-        });
-        Some(activation)
+        super::app_library::perform_activation(
+            &app,
+            &self.platform,
+            &self.windows,
+            &self.fast_poll_until,
+            &self.launch_failure_states,
+        )
     }
 
     fn visible_windows_damage(&self) -> Option<Rect> {

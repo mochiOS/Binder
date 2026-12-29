@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use appcore::localization::Language;
 use crate::dock_preferences::DockPreferences;
 use crate::platform::{AppInfo, AppLaunch, DesktopPlatform};
-use crate::window::DesktopWindows;
+use crate::window::{DesktopWindows, ProcessActivation};
 use viewkit::{
     accessibility::{AccessibilityIdentity, AccessibilityNode, AccessibilityRole},
     components::TextFieldInteractionState,
@@ -1032,6 +1032,59 @@ mod tests {
             panic!("input tests cannot perform system actions")
         }
     }
+    #[test]
+    fn failed_activation_shows_one_dialog_without_restoring_or_relaunching_the_target() {
+        use crate::platform::{PlatformError, ProcessId, SystemAction, SystemBarState};
+
+        struct Running;
+        impl DesktopPlatform for Running {
+            fn system_bar_state(&self) -> Result<SystemBarState, PlatformError> {
+                Ok(SystemBarState::default())
+            }
+            fn refresh(&mut self) -> Result<bool, PlatformError> { Ok(false) }
+            fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
+                panic!("unexpected system action")
+            }
+            fn process_id_for_bundle(&self, _: &str) -> Option<ProcessId> { Some(ProcessId(7)) }
+            fn activate_application(&self, _: ProcessId) -> Result<(), PlatformError> {
+                Err(PlatformError::TransportFailure)
+            }
+            fn launch_app(&mut self, _: &AppInfo) -> Result<AppLaunch, PlatformError> {
+                panic!("must not start a second instance")
+            }
+        }
+
+        let mut layer = input_layer(false, Language::English);
+        layer.platform = Rc::new(RefCell::new(Running));
+        layer.windows.update(|desktop| {
+            let (id, _) = desktop.open_about(ProcessId(7), "Editor".into(), 640, 480, true);
+            desktop.minimize(id);
+        });
+        for _ in 0..2 {
+            layer.perform_activation(&app("Editor", "example.editor", "Example"));
+        }
+        assert_eq!(layer.launch_failure_states.borrow().len(), 1);
+        layer.windows.with(|desktop| {
+            assert_eq!(desktop.windows.len(), 2);
+            assert!(desktop.windows.iter().any(|w| w.process_id == Some(ProcessId(7)) && w.minimized));
+        });
+    }
+
+    #[test]
+    fn activation_error_preserves_pending_force_quit_decision() {
+        use crate::platform::{CloseWindowRequest, PlatformError, ProcessId, RemoteWindowId};
+        let mut desktop = DesktopWindows::default();
+        let states = RefCell::new(HashMap::new());
+        let request = CloseWindowRequest { process_id: ProcessId(9), window: RemoteWindowId(12) };
+        let sender = app("Editor", "example.editor", "Example");
+        super::super::launch_failure::waiting(&sender, request, true, &mut desktop, &states);
+        let title = desktop.windows[0].title.clone();
+        let other = app("Viewer", "example.viewer", "Example");
+        super::super::launch_failure::activation(&other, PlatformError::TransportFailure, &mut desktop, &states);
+        assert_eq!(desktop.windows[0].title, title);
+        assert!(states.borrow()[&desktop.windows[0].id].waits_for(request));
+    }
+
     fn input_layer(open: bool, language: Language) -> AppLibraryLayer<Rectangle> {
         AppLibraryLayer::new(
             Rectangle::new(),
@@ -1445,32 +1498,36 @@ pub(super) fn perform_activation(
     launch_failure_states: &Rc<
         RefCell<HashMap<crate::window::WindowId, super::launch_failure::LaunchFailureWindowState>>,
     >,
-) {
-    let running_process = platform.borrow().process_id_for_bundle(&app.bundle_id);
-    let process_id = match running_process {
-        Some(process_id) => process_id,
-        None => match platform.borrow_mut().launch_app(app) {
+) -> Option<ProcessActivation> {
+    let running = platform.borrow().process_id_for_bundle(&app.bundle_id);
+    let process_id = if let Some(pid) = running {
+        let result = platform.borrow().activate_application(pid);
+        if let Err(error) = result {
+            windows.update(|desktop| {
+                super::launch_failure::activation(app, error, desktop, launch_failure_states);
+            });
+            return None;
+        }
+        pid
+    } else {
+        let result = platform.borrow_mut().launch_app(app);
+        match result {
             Ok(launch) => {
                 fast_poll_until.set(Some(Instant::now() + Duration::from_secs(5)));
                 match launch {
-                    AppLaunch::Ready(process_id) => process_id,
-                    AppLaunch::Starting => return,
+                    AppLaunch::Ready(pid) => pid,
+                    AppLaunch::Starting => return Some(ProcessActivation::NoWindow),
                 }
             }
             Err(error) => {
                 windows.update(|desktop| {
                     super::launch_failure::open(app, error, desktop, launch_failure_states);
                 });
-                return;
+                return None;
             }
-        },
+        }
     };
-    if running_process.is_some()
-        && let Err(error) = platform.borrow().activate_application(process_id)
-    {
-        binder_error!("failed to activate app {}: {error:?}", app.bundle_id);
-    }
-    windows.update(|desktop| {
-        desktop.activate_process(process_id);
-    });
+    let mut activation = ProcessActivation::NoWindow;
+    windows.update(|desktop| activation = desktop.activate_process(process_id));
+    Some(activation)
 }

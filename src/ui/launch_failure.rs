@@ -129,7 +129,41 @@ pub(super) fn open(
     states: &RefCell<HashMap<WindowId, LaunchFailureWindowState>>,
 ) {
     binder_error!("failed to launch app {}: {error:?}", app.bundle_id);
-    let state = LaunchFailureWindowState::new(app, error);
+    show_failure(LaunchFailureWindowState::new(app, error), desktop, states);
+}
+
+pub(super) fn activation(
+    app: &AppInfo,
+    error: PlatformError,
+    desktop: &mut DesktopWindows,
+    states: &RefCell<HashMap<WindowId, LaunchFailureWindowState>>,
+) {
+    binder_error!("failed to activate app {}: {error:?}", app.bundle_id);
+    let mut state = LaunchFailureWindowState::for_error(&app.name, None, Language::current());
+    state.reason = state.language.text(
+        "The running app could not be brought to the front.",
+        "起動中のアプリを前面に表示できませんでした。",
+    );
+    state.guidance = state.language.text(
+        "Wait a moment and try opening the app again.",
+        "少し待ってからもう一度アプリを開いてください。",
+    );
+    show_failure(state, desktop, states);
+}
+
+fn show_failure(
+    state: LaunchFailureWindowState,
+    desktop: &mut DesktopWindows,
+    states: &RefCell<HashMap<WindowId, LaunchFailureWindowState>>,
+) {
+    // The shared dialog can already contain a pending force-quit decision.
+    let pending = desktop.windows.iter().find(|window| {
+        states.borrow().get(&window.id).is_some_and(|existing| existing.stop.is_some())
+    });
+    if let Some(window) = pending {
+        desktop.focus(window.id);
+        return;
+    }
     let window_id = desktop.open_launch_failure(state.window_title());
     states.borrow_mut().insert(window_id, state);
 }

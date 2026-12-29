@@ -1412,6 +1412,12 @@ impl DesktopPlatform for MochiOsPlatform {
     fn activate_application(&self, process_id: ProcessId) -> Result<(), PlatformError> {
         #[cfg(target_os = "mochios")]
         {
+            // Binder renders these windows itself. Their local IDs are not workspace PIDs.
+            if self.children.get(&process_id).is_some_and(|app| {
+                !app.track_kernel_lifecycle && app.linux_instance.is_none() && app.child.is_none()
+            }) {
+                return Ok(());
+            }
             if let Some(manager) = self.decoration_manager.as_ref() {
                 if manager
                     .activate(process_id)
