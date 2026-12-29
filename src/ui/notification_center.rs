@@ -182,6 +182,7 @@ pub(crate) struct NotificationCenterInteraction {
     font_scale: Cell<f32>,
     known_notification_ids: RefCell<Option<HashSet<u64>>>,
     failure: Cell<Option<NotificationFailure>>,
+    reveal_sender: Cell<Option<u64>>,
     pending_banners: RefCell<VecDeque<u64>>,
     banner: RefCell<Option<NotificationBanner>>,
     banner_hovered: Cell<bool>,
@@ -220,6 +221,7 @@ impl NotificationCenterInteraction {
 
 #[derive(Clone, Copy)]
 enum NotificationFailure {
+    Sender(u64),
     Focus,
     Read,
     Clear,
@@ -229,6 +231,7 @@ enum NotificationFailure {
 impl NotificationFailure {
     fn message(self, language: appcore::localization::Language) -> &'static str {
         match self {
+            Self::Sender(_) => language.text("Cannot open sender app", "送信元アプリを開けません"),
             Self::Focus => language.text("Couldn’t change Focus", "集中モードを変更できません"),
             Self::Read => language.text("Couldn’t mark as read", "既読にできません"),
             Self::Clear => language.text("Couldn’t clear notifications", "通知を全消去できません"),
@@ -682,16 +685,21 @@ impl<C: View> NotificationCenterLayer<C> {
             context.request_redraw();
             return;
         };
+        self.reveal_row(panel, entries, index);
+        let hit = entry.hit();
+        self.interaction.keyboard_row.set(Some(hit));
+        let identity = self.interaction.controls.borrow_mut().entry(hit).or_default().identity();
+        context.request_keyboard_focus_after_layout(identity);
+    }
+
+    fn reveal_row(&self, panel: Rect, entries: &[CenterEntry], index: usize) {
+        let entry = &entries[index];
         let theme = Theme::current();
         let height = |e: &CenterEntry| e.height(&theme, self.presentation, self.interaction.font_scale.get().max(1.0));
         let top = entries[..index].iter().map(height).sum::<f32>();
         let bottom = top + height(entry);
         let scroll = self.interaction.scroll.get().max(bottom - self.body_rect(panel).size.height).min(top);
         self.interaction.scroll.set(scroll);
-        let hit = entry.hit();
-        self.interaction.keyboard_row.set(Some(hit));
-        let identity = self.interaction.controls.borrow_mut().entry(hit).or_default().identity();
-        context.request_keyboard_focus_after_layout(identity);
     }
 
     fn maximum_scroll(&self, panel: Rect, entries: &[CenterEntry]) -> f32 {
@@ -1015,7 +1023,11 @@ impl<C: View> NotificationCenterLayer<C> {
                 Rect::new(
                     text_x,
                     row.origin.y + header_top,
-                    (timestamp_right - ui_size::TIMESTAMP_WIDTH - theme.spacing.small - text_x).max(0.0),
+                    (timestamp_right - if !self.is_tablet() && cfg!(target_os = "mochios") {
+                        0.0
+                    } else {
+                        ui_size::TIMESTAMP_WIDTH + theme.spacing.small
+                    } - text_x).max(0.0),
                     metrics.caption,
                 ),
                 context,
@@ -1183,6 +1195,32 @@ impl<C: View> NotificationCenterLayer<C> {
             );
     }
 
+    fn reveal_unavailable_sender(&self, panel: Rect, items: &[UserNotification], apps: &[AppInfo]) {
+        let unavailable = |id| items.iter().find(|n| n.id == id && self.app(n, apps).is_none());
+        if let Some(NotificationFailure::Sender(id)) = self.interaction.failure.get()
+            && unavailable(id).is_none()
+        {
+            self.interaction.failure.set(None);
+        }
+        let Some(item) = self.interaction.reveal_sender.take().and_then(unavailable) else {
+            return;
+        };
+        self.interaction.failure.set(Some(NotificationFailure::Sender(item.id)));
+        // A banner may have been queued while newer notifications arrived.
+        if items.iter().find(|n| n.bundle_id == item.bundle_id).is_some_and(|n| n.id != item.id) {
+            self.interaction.expanded_groups.borrow_mut().insert(item.bundle_id.clone());
+        }
+        let entries = self.entries(items);
+        if let Some(i) = entries.iter().position(|e| e.hit() == Hit::Notification(item.id)) {
+            self.reveal_row(panel, &entries, i);
+        }
+    }
+
+    fn close_center(&self) {
+        self.interaction.reveal_sender.set(None);
+        self.open.set(false);
+    }
+
     fn activate(&self, id: u64) {
         let notification = self
             .platform
@@ -1199,10 +1237,14 @@ impl<C: View> NotificationCenterLayer<C> {
             .into_iter()
             .find(|application| application.bundle_id == notification.bundle_id);
         let Some(app) = app else {
+            if !self.is_tablet() {
+                self.interaction.reveal_sender.set(Some(id));
+                self.open.set(true);
+            }
             return;
         };
         self.activation.borrow_mut().queue(app);
-        self.open.set(false);
+        self.close_center();
     }
 }
 
@@ -1213,6 +1255,9 @@ impl<C: View> View for NotificationCenterLayer<C> {
 
     fn paint(&self, bounds: Rect, context: &mut PaintContext<'_>) {
         self.content.paint(bounds, context);
+        if !self.open.get() {
+            self.interaction.reveal_sender.set(None);
+        }
         if self.interaction.was_open.replace(self.open.get()) != self.open.get() && self.open.get()
         {
             self.interaction.keyboard_row.set(None);
@@ -1285,6 +1330,15 @@ impl<C: View> View for NotificationCenterLayer<C> {
                 clear: clear.as_ref().map(|b| b.measure(natural, &mut measure)).unwrap_or_default(),
             };
             self.interaction.header.set(sizes);
+            if self.open.get() {
+                let previous = self.interaction.failure.get();
+                self.reveal_unavailable_sender(panel, &notifications, &apps);
+                if matches!(previous, Some(NotificationFailure::Sender(_)))
+                    && self.interaction.failure.get().is_none()
+                {
+                    context.request_redraw_in_at(self.panel_damage(bounds), now);
+                }
+            }
             title.paint(sizes.layout(panel, &theme).title, context);
         } else if !notifications.is_empty() {
             Text::styled(self.language().text("Notifications", "通知"), TextRole::TitleSmall)
@@ -1445,7 +1499,11 @@ impl<C: View> View for NotificationCenterLayer<C> {
                         if let Some(id) = released {
                             self.activate(id);
                         }
-                        context.request_redraw_in(self.banner_damage(bounds));
+                        if self.open.get() {
+                            context.request_redraw();
+                        } else {
+                            context.request_redraw_in(self.banner_damage(bounds));
+                        }
                         return EventResult::Consumed;
                     }
                 }
@@ -1472,7 +1530,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
             let selection = &self.interaction.keyboard_row;
             match event {
                 ViewEvent::KeyboardCaptureDenied | ViewEvent::FocusChanged { focused: false } => {
-                    self.open.set(false);
+                    self.close_center();
                     selection.set(None);
                     context.request_redraw();
                     return EventResult::Consumed;
@@ -1591,7 +1649,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
             ViewEvent::KeyPressed {
                 key: Key::Escape, ..
             } => {
-                self.open.set(false);
+                self.close_center();
                 self.hovered.set(None);
                 context.request_redraw();
             }
@@ -1613,7 +1671,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                     ),
                     *position,
                 ) {
-                    self.open.set(false);
+                    self.close_center();
                 }
                 self.pressed
                     .set(self.hit(bounds, *position, &notifications));
@@ -1815,6 +1873,31 @@ mod tests {
             Ok(())
         }
         fn notifications(&self) -> Vec<UserNotification> { self.0.clone() }
+    }
+
+    #[test]
+    fn unavailable_banner_opens_history_and_reveals_the_original_group_member() {
+        let inbox = Rc::new(RefCell::new(Inbox(vec![
+            notice(3, "a", 3), notice(2, "b", 2), notice(1, "a", 1),
+        ])));
+        let layer = NotificationCenterLayer::new(Rectangle::new(), State::new(false),
+            inbox.clone(), State::new(Vec::new()), Rc::default(), Rc::default());
+        layer.interaction.scroll.set(500.);
+        layer.activate(1);
+        layer.close_center();
+        assert_eq!(layer.interaction.reveal_sender.get(), None);
+        layer.activate(1);
+        assert!(layer.open.get());
+        let panel = Rect::new(0., 0., PANEL_WIDTH, 320.);
+        let items = inbox.borrow().notifications();
+        layer.reveal_unavailable_sender(panel, &items, &[]);
+        assert!(matches!(layer.interaction.failure.get(), Some(NotificationFailure::Sender(1))));
+        assert!(layer.row_in_view(panel, &items, Hit::Notification(1)));
+        assert_eq!(items.len(), 3);
+        assert!(matches!(layer.activation.borrow_mut().advance(),
+            super::super::app_library::PendingActivationStep::Idle));
+        layer.reveal_unavailable_sender(panel, &items[..2], &[]);
+        assert!(layer.interaction.failure.get().is_none());
     }
 
     #[test]
