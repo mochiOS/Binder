@@ -106,8 +106,8 @@ impl RowText {
 pub(crate) struct NotificationCenterInteraction {
     header: Cell<HeaderSizes>,
     font_scale: Cell<f32>,
-    banner_initialized: Cell<bool>,
-    known_notification_ids: RefCell<HashSet<u64>>,
+    known_notification_ids: RefCell<Option<HashSet<u64>>>,
+    failure: Cell<Option<NotificationFailure>>,
     pending_banners: RefCell<VecDeque<u64>>,
     banner: RefCell<Option<NotificationBanner>>,
     banner_hovered: Cell<bool>,
@@ -117,6 +117,49 @@ pub(crate) struct NotificationCenterInteraction {
     scroll: Cell<f32>,
     controls: RefCell<HashMap<Hit, ButtonInteractionState>>,
     was_open: Cell<bool>,
+}
+
+impl NotificationCenterInteraction {
+    fn track_deliveries(&self, loaded: bool, items: &[UserNotification], focus: bool) {
+        if !loaded {
+            return;
+        }
+        // Snapshots are newest first, but preview IDs include the sender PID.
+        // Only the prefix before the first known item represents new arrivals.
+        // Older records can become visible at the tail after a deletion.
+        let mut history = self.known_notification_ids.borrow_mut();
+        let Some(known) = history.as_mut() else {
+            *history = Some(items.iter().map(|item| item.id).collect());
+            return;
+        };
+        let mut pending = self.pending_banners.borrow_mut();
+        pending.retain(|id| items.iter().any(|item| item.id == *id && !item.read));
+        if !focus {
+            let count = items.iter().take_while(|item| !known.contains(&item.id)).count();
+            pending.extend(items[..count].iter().rev().filter(|item| !item.read).map(|item| item.id));
+        }
+        known.clear();
+        known.extend(items.iter().map(|item| item.id));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NotificationFailure {
+    Focus,
+    Read,
+    Clear,
+    Remove,
+}
+
+impl NotificationFailure {
+    fn message(self, language: appcore::localization::Language) -> &'static str {
+        match self {
+            Self::Focus => language.text("Couldn’t change Focus", "集中モードを変更できません"),
+            Self::Read => language.text("Couldn’t mark as read", "既読にできません"),
+            Self::Clear => language.text("Couldn’t clear notifications", "通知を全消去できません"),
+            Self::Remove => language.text("Couldn’t delete notification", "通知を削除できません"),
+        }
+    }
 }
 
 impl NotificationBanner {
@@ -361,21 +404,11 @@ impl<C: View> NotificationCenterLayer<C> {
         focus_enabled: bool,
         now: Instant,
     ) {
-        let mut known = self.interaction.known_notification_ids.borrow_mut();
-        if !self.interaction.banner_initialized.replace(true) {
-            known.extend(notifications.iter().map(|notification| notification.id));
-            return;
-        }
-        known.retain(|id| notifications.iter().any(|item| item.id == *id));
-
-        let mut pending = self.interaction.pending_banners.borrow_mut();
-        for notification in notifications.iter().rev() {
-            if known.insert(notification.id) && !focus_enabled {
-                pending.push_back(notification.id);
-            }
-        }
-        drop(pending);
-        drop(known);
+        self.interaction.track_deliveries(
+            self.platform.borrow().notifications_loaded(),
+            notifications,
+            focus_enabled,
+        );
 
         if self.open.get() || focus_enabled {
             self.interaction.banner.replace(None);
@@ -540,6 +573,14 @@ impl<C: View> NotificationCenterLayer<C> {
         self.interaction.header.get().layout(panel, &Theme::current()).clear
     }
 
+    fn feedback_height(&self) -> f32 {
+        if self.is_tablet() || self.interaction.failure.get().is_none() {
+            return 0.0;
+        }
+        let theme = Theme::current();
+        theme.typography.caption.line_height * self.interaction.font_scale.get() + theme.spacing.medium
+    }
+
     fn body_rect(&self, panel: Rect) -> Rect {
         if self.is_tablet() {
             let theme = Theme::current();
@@ -556,7 +597,7 @@ impl<C: View> NotificationCenterLayer<C> {
             panel.origin.x + PANEL_PADDING,
             panel.origin.y + header,
             (panel.size.width - PANEL_PADDING * 2.0).max(0.0),
-            (panel.size.height - header - PANEL_PADDING).max(0.0),
+            (panel.size.height - header - PANEL_PADDING - self.feedback_height()).max(0.0),
         )
     }
 
@@ -692,18 +733,23 @@ impl<C: View> NotificationCenterLayer<C> {
         match hit {
             Hit::Focus => {
                 let enabled = self.platform.borrow().notification_settings().focus_enabled;
-                if let Err(error) = self.platform.borrow_mut().set_notification_focus_enabled(!enabled) {
+                let result = self.platform.borrow_mut().set_notification_focus_enabled(!enabled);
+                self.interaction.failure.set(result.is_err().then_some(NotificationFailure::Focus));
+                if let Err(error) = result {
                     binder_error!("Failed to change notification focus: {error:?}");
                 }
             }
             Hit::Clear => {
-                if self.platform.borrow_mut().clear_notifications().is_ok() {
+                let result = self.platform.borrow_mut().clear_notifications();
+                self.interaction.failure.set(result.is_err().then_some(NotificationFailure::Clear));
+                if result.is_ok() {
                     self.interaction.scroll.set(0.0);
                     self.interaction.expanded_groups.borrow_mut().clear();
                 }
             }
             Hit::Remove(id) => {
-                let _ = self.platform.borrow_mut().remove_notification(id);
+                let result = self.platform.borrow_mut().remove_notification(id);
+                self.interaction.failure.set(result.is_err().then_some(NotificationFailure::Remove));
             }
             Hit::Notification(id) => self.activate(id),
             Hit::Group(id) => {
@@ -1061,7 +1107,8 @@ impl<C: View> View for NotificationCenterLayer<C> {
         self.content.paint(bounds, context);
         if self.interaction.was_open.replace(self.open.get()) != self.open.get() && self.open.get()
         {
-            let _ = self.platform.borrow_mut().mark_all_notifications_read();
+            let result = self.platform.borrow_mut().mark_all_notifications_read();
+            self.interaction.failure.set(result.is_err().then_some(NotificationFailure::Read));
         }
         let notifications = self.platform.borrow().notifications();
         let focus_enabled = self.platform.borrow().notification_settings().focus_enabled;
@@ -1143,6 +1190,18 @@ impl<C: View> View for NotificationCenterLayer<C> {
                     ),
                     context,
                 );
+        }
+        if !self.is_tablet() && let Some(failure) = self.interaction.failure.get() {
+            let body = self.body_rect(panel);
+            Text::styled(failure.message(self.language()), TextRole::Caption)
+                .weight(600)
+                .color(theme.shell.primary_text)
+                .paint(Rect::new(
+                    body.origin.x,
+                    body.origin.y + body.size.height + theme.spacing.small,
+                    body.size.width,
+                    self.feedback_height(),
+                ), context);
         }
         focus.paint(self.focus_rect(panel), context);
         if let Some(clear) = clear {
@@ -1483,6 +1542,42 @@ mod tests {
             title: format!("Notice {id}"),
             body: "Body".into(),
         }
+    }
+
+    #[test]
+    fn restored_and_newly_visible_history_do_not_replay_as_banners() {
+        let state = NotificationCenterInteraction::default();
+        state.track_deliveries(false, &[], false);
+        state.track_deliveries(true, &[notice(3, "a", 1), notice(2, "b", 1)], false);
+        state.track_deliveries(true, &[notice(2, "b", 1), notice(1, "b", 1)], false);
+        assert!(state.pending_banners.borrow().is_empty());
+        state.track_deliveries(true, &[notice(4, "a", 1)], true);
+        let mut read = notice(6, "a", 1);
+        read.read = true;
+        let items = [read, notice(5, "b", 1), notice(4, "a", 1)];
+        state.track_deliveries(true, &items, false);
+        state.track_deliveries(true, &items, false);
+        assert_eq!(*state.pending_banners.borrow(), [5]);
+        state.track_deliveries(true, &[], false);
+        assert!(state.pending_banners.borrow().is_empty());
+    }
+
+    #[test]
+    fn delivery_order_is_independent_of_preview_sender_ids() {
+        let state = NotificationCenterInteraction::default();
+        let items = [notice(91, "a", 3), notice(10, "b", 2), notice(90, "a", 1)];
+        state.track_deliveries(true, &items[2..], false);
+        state.track_deliveries(true, &items[1..], false);
+        state.track_deliveries(true, &items, false);
+        assert_eq!(*state.pending_banners.borrow(), [10, 91]);
+    }
+
+    #[test]
+    fn first_delivery_after_an_empty_initial_snapshot_is_visible() {
+        let state = NotificationCenterInteraction::default();
+        state.track_deliveries(true, &[], false);
+        state.track_deliveries(true, &[notice(1, "a", 1)], false);
+        assert_eq!(*state.pending_banners.borrow(), [1]);
     }
 
     #[test]

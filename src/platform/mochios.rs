@@ -94,6 +94,7 @@ pub struct MochiOsPlatform {
     context_menu_state: State<Option<ContextMenuModel>>,
     control_center_cards: Vec<ControlCenterCard>,
     notifications: Vec<UserNotification>,
+    notifications_loaded: bool,
     notification_settings: NotificationSettings,
     #[cfg(target_os = "mochios")]
     context_menu_manager: Option<context_menu::ContextMenuManager>,
@@ -155,6 +156,7 @@ impl MochiOsPlatform {
             context_menu_state,
             control_center_cards: Vec::new(),
             notifications: Vec::new(),
+            notifications_loaded: false,
             notification_settings: NotificationSettings::default(),
             #[cfg(target_os = "mochios")]
             context_menu_manager: None,
@@ -195,8 +197,9 @@ impl MochiOsPlatform {
             changed = true;
         }
         if let Some(notifications) = snapshot.notifications
-            && self.notifications != notifications
+            && (!self.notifications_loaded || self.notifications != notifications)
         {
+            self.notifications_loaded = true;
             self.system_bar.notifications.unread_count = notifications.iter()
                 .filter(|notification| !notification.read)
                 .count() as u32;
@@ -1293,6 +1296,10 @@ impl DesktopPlatform for MochiOsPlatform {
 
     fn control_center_cards(&self) -> Vec<ControlCenterCard> {
         self.control_center_cards.clone()
+    }
+
+    fn notifications_loaded(&self) -> bool {
+        self.notifications_loaded
     }
 
     fn notifications(&self) -> Vec<UserNotification> {

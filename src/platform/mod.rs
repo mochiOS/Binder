@@ -456,6 +456,11 @@ pub trait DesktopPlatform {
         Vec::new()
     }
 
+    /// 非同期の初回取得中は、空の履歴と区別する。
+    fn notifications_loaded(&self) -> bool {
+        true
+    }
+
     /// 通知サービスの配信順で、新しい通知を先頭に返します。
     fn notifications(&self) -> Vec<UserNotification> {
         Vec::new()
