@@ -173,7 +173,8 @@ pub(crate) fn view(
         apps.clone(),
         notification_center_interaction,
         Rc::clone(&pending_app_activation),
-    );
+    )
+    .with_icon_cache(icon_cache.clone());
     let root = super::app_library::AppLibraryLayer::new(
         notified_desktop,
         language,
@@ -195,7 +196,8 @@ pub(crate) fn view(
         apps.clone(),
         dock_running_apps,
         app_switcher,
-    );
+    )
+    .with_icon_cache(icon_cache.clone());
     let root = super::context_menu::ContextMenuLayer::new(
         root, Rc::clone(&platform), context_menu, context_menu_interaction,
     );

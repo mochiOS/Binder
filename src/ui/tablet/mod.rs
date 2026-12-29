@@ -349,6 +349,7 @@ impl TabletShell {
             state.borrow().notification_interaction.clone(),
             resources.pending.clone(),
         )
+        .with_icon_cache(state.borrow().icons.as_ref().clone())
         .with_tablet_presentation();
         let controls = super::control_center::ControlCenterLayer::new(
             EmptyView,

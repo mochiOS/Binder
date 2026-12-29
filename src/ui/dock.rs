@@ -688,23 +688,12 @@ where
             .reduce(Rect::union)
     }
 
-    fn paint_app_icon(&self, app: &AppInfo, bounds: Rect, context: &mut PaintContext<'_>) {
-        if app.bundle_id == APP_LIBRARY_BUNDLE_ID {
-            self.paint_app_library_icon(bounds, context);
-            return;
-        }
-        if let Some(icon) = &app.icon {
-            if let Some(image) = self.icon_cache.load(icon, bounds, context.scale_factor()) {
-                super::app_icon::paint(image, bounds, context);
-
-                return;
-            }
-        }
-
-        super::app_icon::paint_fallback_icon(bounds, context);
-    }
-
-    fn paint_app_library_icon(&self, bounds: Rect, context: &mut PaintContext<'_>) {
+    fn paint_app_library_icon(
+        &self,
+        icons: &mut super::app_icon::IconBatch<'_>,
+        bounds: Rect,
+        context: &mut PaintContext<'_>,
+    ) {
         let material = DockMaterial::for_theme(context.theme);
         Rectangle::new()
             .color(RectangleColor::Custom(material.app_library_icon_background))
@@ -740,7 +729,7 @@ where
                     .radius(CornerRadius::Custom(enclosing_radius(cell, icon)))
                     .paint(cell, context);
                 if let Some(path) = app.icon.as_ref()
-                    && let Some(image) = self.icon_cache.load(path, icon, context.scale_factor())
+                    && let Some(image) = icons.load(path, icon, context.scale_factor())
                 {
                     super::app_icon::paint(image, icon, context);
                 }
@@ -885,6 +874,7 @@ where
 
         let mut tooltip: Option<(&AppInfo, Rect)> = None;
 
+        let mut icons = self.icon_cache.batch();
         for (index, app) in apps.iter().enumerate() {
             let library = app.bundle_id == APP_LIBRARY_BUNDLE_ID;
             let item = Self::slot(dock, index, apps.len());
@@ -918,7 +908,11 @@ where
                     .paint(halo, context);
             }
 
-            self.paint_app_icon(app, icon, context);
+            if library {
+                self.paint_app_library_icon(&mut icons, icon, context);
+            } else {
+                icons.paint(app.icon.as_ref(), icon, context);
+            }
             if library && (active || self.app_library_open.get()) {
                 let alpha = if pressed == Some(index) { 40 } else { 22 };
                 Rectangle::new()
@@ -940,6 +934,7 @@ where
                 tooltip = Some((app, icon));
             }
         }
+        icons.submit();
 
         if self.menu_index.get().is_none()
             && let Some((app, icon)) = tooltip

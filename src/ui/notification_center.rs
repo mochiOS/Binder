@@ -176,6 +176,11 @@ impl<C: View> NotificationCenterLayer<C> {
         }
     }
 
+    pub(super) fn with_icon_cache(mut self, cache: super::AppIcons) -> Self {
+        self.icon_cache = cache;
+        self
+    }
+
     pub(super) fn with_tablet_presentation(mut self) -> Self {
         self.presentation = CenterPresentation::Tablet;
         self
@@ -706,6 +711,7 @@ impl<C: View> NotificationCenterLayer<C> {
 
     fn paint_notification(
         &self,
+        icons: &mut super::app_icon::IconBatch<'_>,
         notification: &UserNotification,
         app: Option<&AppInfo>,
         row: Rect,
@@ -769,11 +775,7 @@ impl<C: View> NotificationCenterLayer<C> {
         } else {
             row.origin.x + row.size.width - ui_size::TIMESTAMP_INSET
         };
-        if let Some(app) = app {
-            self.icon_cache.paint(app, icon_bounds, context);
-        } else {
-            super::app_icon::paint_fallback_icon(icon_bounds, context);
-        }
+        icons.paint(app.and_then(|app| app.icon.as_ref()), icon_bounds, context);
 
         let app_name = app
             .map(|application| application.name.as_str())
@@ -905,16 +907,9 @@ impl<C: View> NotificationCenterLayer<C> {
         let text_x = icon_bounds.origin.x + metrics.icon + theme.spacing.medium;
         let text_width = (card.origin.x + card.size.width - metrics.padding - text_x).max(0.0);
         let app = self.app(notification, apps);
-        let painted_icon = app
-            .and_then(|application| application.icon.as_ref())
-            .and_then(|path| self.icon_cache.load(path,icon_bounds,context.scale_factor()))
-            .map(|icon| {
-                super::app_icon::paint(icon,icon_bounds,context);
-            })
-            .is_some();
-        if !painted_icon {
-            super::app_icon::paint_fallback_icon(icon_bounds, context);
-        }
+        let mut icons = self.icon_cache.batch();
+        icons.paint(app.and_then(|app| app.icon.as_ref()), icon_bounds, context);
+        icons.submit();
 
         let app_name = app
             .map(|application| application.name.as_str())
@@ -1117,10 +1112,12 @@ impl<C: View> View for NotificationCenterLayer<C> {
         context
             .display_list
             .push(viewkit::draw_command::DrawCommand::PushClip { rect: body });
+        let mut icons = self.icon_cache.batch();
         for (entry, row) in self.visible_entries(panel, &notifications) {
             if let CenterEntry::Notification(id) = entry {
                 if let Some(notification) = notifications.iter().find(|item| item.id == id) {
                     self.paint_notification(
+                        &mut icons,
                         notification,
                         self.app(notification, &apps),
                         row,
@@ -1133,6 +1130,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                 control.paint(control_bounds, context);
             }
         }
+        icons.submit();
         context
             .display_list
             .push(viewkit::draw_command::DrawCommand::PopClip);

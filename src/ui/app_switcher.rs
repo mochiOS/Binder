@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::PathBuf;
 use std::rc::Rc;
 use viewkit::theme::SpacingTokens as UiSpacing;
 use viewkit::theme::component_metrics::switcher as ui_size;
@@ -31,7 +32,7 @@ struct SwitchItem {
     process: ProcessId,
     token: Option<RemoteWindowId>,
     name: String,
-    icon: Option<PathBuf>,
+    icon: Option<crate::platform::AppIcon>,
     minimized: bool,
 }
 
@@ -71,7 +72,7 @@ fn switch_items(
     for (ordinal, entry) in entries.into_iter().enumerate() {
         if let Some(&index) = positions.get(&entry.process) {
             items[index].name = entry.app.name;
-            items[index].icon = entry.app.icon.map(|icon| icon.path);
+            items[index].icon = entry.app.icon;
         } else {
             if ordinal == 0 && has_focus && focused.is_none() {
                 focused = Some(items.len());
@@ -80,7 +81,7 @@ fn switch_items(
                 process: entry.process,
                 token: None,
                 name: entry.app.name,
-                icon: entry.app.icon.map(|icon| icon.path),
+                icon: entry.app.icon,
                 minimized: entry.minimized,
             });
         }
@@ -98,12 +99,6 @@ pub(crate) struct AppSwitcherState {
     open: bool,
 }
 
-#[derive(Clone)]
-enum CachedIcon {
-    Image(ImageData),
-    Missing,
-}
-
 pub(crate) struct AppSwitcherLayer<C> {
     content: C,
     platform: Rc<RefCell<dyn DesktopPlatform>>,
@@ -112,7 +107,7 @@ pub(crate) struct AppSwitcherLayer<C> {
     running_apps: State<Vec<String>>,
     state: Rc<RefCell<AppSwitcherState>>,
     hovered: Cell<Option<usize>>,
-    icon_cache: RefCell<HashMap<PathBuf, CachedIcon>>,
+    icon_cache: super::AppIcons,
 }
 
 impl<C: View> AppSwitcherLayer<C> {
@@ -132,8 +127,13 @@ impl<C: View> AppSwitcherLayer<C> {
             running_apps,
             state,
             hovered: Cell::new(None),
-            icon_cache: RefCell::new(HashMap::new()),
+            icon_cache: super::AppIcons::default(),
         }
+    }
+
+    pub(super) fn with_icon_cache(mut self, cache: super::AppIcons) -> Self {
+        self.icon_cache = cache;
+        self
     }
 
     fn begin_or_advance(&self, backwards: bool) {
@@ -238,35 +238,6 @@ impl<C: View> AppSwitcherLayer<C> {
             .enumerate()
             .find_map(|(local, index)| Self::item(panel, local).contains(position).then_some(index))
     }
-
-    fn load_icon(&self, path: &Path) -> CachedIcon {
-        if let Some(icon) = self.icon_cache.borrow().get(path) {
-            return icon.clone();
-        }
-        let icon = if path.extension().and_then(|value| value.to_str()) == Some("svg") {
-            SvgData::from_path(path)
-                .ok()
-                .and_then(|svg| ImageData::from_svg(&svg, 72, 72).ok())
-                .map_or(CachedIcon::Missing, CachedIcon::Image)
-        } else {
-            ImageData::thumbnail_from_path(path, 72, 72)
-                .map_or(CachedIcon::Missing, CachedIcon::Image)
-        };
-        self.icon_cache
-            .borrow_mut()
-            .insert(path.to_path_buf(), icon.clone());
-        icon
-    }
-
-    fn paint_icon(&self, app: &SwitchItem, bounds: Rect, context: &mut PaintContext<'_>) {
-        if let Some(path) = app.icon.as_deref()
-            && let CachedIcon::Image(image) = self.load_icon(path)
-        {
-            super::app_icon::paint(image, bounds, context);
-        } else {
-            super::app_icon::paint_fallback_icon(bounds, context);
-        }
-    }
 }
 
 impl<C: View> View for AppSwitcherLayer<C> {
@@ -283,6 +254,7 @@ impl<C: View> View for AppSwitcherLayer<C> {
         let range = Self::visible_range(&state, bounds);
         let panel = Self::panel(bounds, range.len());
         Surface::floating().paint(panel, context);
+        let mut icons = self.icon_cache.batch();
         for (local, index) in range.enumerate() {
             let entry = &state.entries[index];
             let item = Self::item(panel, local);
@@ -303,7 +275,7 @@ impl<C: View> View for AppSwitcherLayer<C> {
                 ICON_SIZE,
                 ICON_SIZE,
             );
-            self.paint_icon(entry, icon, context);
+            icons.paint(entry.icon.as_ref(), icon, context);
             if entry.minimized {
                 let marker = context.theme.layout.status_marker_size;
                 let offset = (ICON_SIZE - marker * 1.5).max(0.0);
@@ -332,6 +304,7 @@ impl<C: View> View for AppSwitcherLayer<C> {
                     context,
                 );
         }
+        icons.submit();
     }
 
     fn handle_event(

@@ -150,6 +150,19 @@ fn decode_batch(jobs: Vec<IconKey>) -> Vec<(IconKey, Option<ImageData>)> {
 }
 
 impl IconBatch<'_> {
+    pub(super) fn paint(
+        &mut self,
+        source: Option<&AppIcon>,
+        bounds: Rect,
+        context: &mut PaintContext<'_>,
+    ) {
+        if let Some(image) = source.and_then(|icon| self.load(icon, bounds, context.scale_factor())) {
+            paint(image, bounds, context);
+        } else {
+            paint_fallback_icon(bounds, context);
+        }
+    }
+
     pub(super) fn load(&mut self, path: &AppIcon, bounds: Rect, scale: f64) -> Option<ImageData> {
         self.load_at_size(path, raster_size(bounds, scale))
     }
@@ -165,7 +178,14 @@ impl IconBatch<'_> {
         if self.owner.pending.borrow().is_none() && !self.missing.contains(&key) {
             self.missing.push(key);
         }
-        None
+        // While a new physical size is pending, keep the same artwork
+        // through magnification. Never substitute a different file generation.
+        self.owner.entries.borrow().iter().filter_map(|((source, side), cached)| {
+            match cached {
+                CachedIcon::Raster(image) if source == path => Some((side.abs_diff(size), image)),
+                _ => None,
+            }
+        }).min_by_key(|(distance, _)| *distance).map(|(_, image)| image.clone())
     }
 
     // One worker and one redraw for a group of visible icons. During a scan
@@ -321,6 +341,53 @@ mod tests {
         let mut cached = owner.batch();
         assert_eq!(cached.load_at_size(&AppIcon::discover(path.clone()), 72).unwrap(), expected);
         assert!(cached.missing.is_empty());
+    }
+
+    #[test]
+    fn desktop_layers_share_deferred_rasters_across_paints() {
+        use viewkit::{draw_command::DisplayList, typography::TextMeasurer};
+        let directory = Directory::new();
+        let source = AppIcon::discover(directory.svg("icon.svg", "red"));
+        let dock = AppIcons::default();
+        let switcher = dock.clone();
+        let bounds = Rect::new(0., 0., 48., 48.);
+        let theme = Theme::LIGHT;
+        let mut text = TextMeasurer::new();
+        let mut draw = |icons: &AppIcons| {
+            let mut list = DisplayList::new();
+            let mut batch = icons.batch();
+            batch.paint(
+                Some(&source),
+                bounds,
+                &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text),
+            );
+            (list, batch.missing)
+        };
+        let (placeholder, jobs) = draw(&dock);
+        assert_eq!(jobs.len(), 1);
+        assert!(dock.entries.borrow().is_empty());
+        for (key, image) in decode_batch(jobs) {
+            assert!(image.is_some());
+            AppIcons::insert(&mut dock.entries.borrow_mut(), key, image);
+        }
+        let (ready, jobs) = draw(&switcher);
+        assert!(jobs.is_empty());
+        assert_ne!(placeholder.commands(), ready.commands());
+    }
+
+    #[test]
+    fn magnification_keeps_the_nearest_raster_until_the_new_size_is_ready() {
+        let directory = Directory::new();
+        let path = directory.svg("icon.svg", "red");
+        let source = AppIcon::discover(path.clone());
+        let cache = AppIcons::default();
+        cache.load_at_size(&source, 16).unwrap();
+        let normal = cache.load_at_size(&source, 48).unwrap();
+        let mut batch = cache.batch();
+        assert_eq!(batch.load_at_size(&source, 64), Some(normal));
+        assert_eq!(batch.missing, vec![(source, 64)]);
+        std::fs::rename(directory.svg("next.svg", "blue"), &path).unwrap();
+        assert!(batch.load_at_size(&AppIcon::discover(path), 64).is_none());
     }
 
     #[test]
