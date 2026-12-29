@@ -22,6 +22,7 @@ use viewkit::{
 
 use viewkit::theme::desktop_metrics::REVEAL_EDGE;
 pub(super) const OVERLAP_MARGIN: f32 = viewkit::decoration::metrics::CONTROL_REVEAL_MARGIN as f32;
+const BACKDROP_INTERVAL: Duration = Duration::from_millis(100);
 const NATIVE_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
@@ -229,8 +230,11 @@ impl<C: View> StatusAreaLayer<C> {
         let now = Instant::now();
         let background = if let Some((at, old_region, color)) = self.interaction.backdrop.get()
             && region == old_region
-            && now.saturating_duration_since(at) < Duration::from_millis(100)
+            && now.saturating_duration_since(at) < BACKDROP_INTERVAL
         {
+            // The last frame of a move or wallpaper change can arrive while
+            // throttled. Sample once more at expiry, without polling at idle.
+            context.request_redraw_in_at(region, at + BACKDROP_INTERVAL);
             color
         } else {
             let background = self
@@ -562,6 +566,24 @@ mod tests {
             notifications,
         )
     }
+    #[test]
+    fn a_cached_backdrop_schedules_a_final_sample_even_when_input_stops() {
+        use viewkit::view::RedrawSchedule;
+        let layer = layer();
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let theme = Theme::LIGHT;
+        let mut list = DisplayList::new();
+        let mut measurer = TextMeasurer::new();
+        let mut schedule = RedrawSchedule::new();
+        layer.bar.set_backdrop(Color::WHITE, &theme);
+        let at = Instant::now();
+        layer.interaction.backdrop.set(Some((at, layer.regions(bounds)[1], Color::WHITE)));
+        layer.update_backdrop(bounds, &mut PaintContext::new(
+            &mut list, &theme, &theme.typography, &mut measurer,
+        ).with_redraw_schedule(&mut schedule));
+        assert_eq!(schedule.deadline(), Some(at + BACKDROP_INTERVAL));
+    }
+
     fn overlap(layer: &StatusAreaLayer<WindowProbe>) {
         layer.windows.update(|desktop| {
             desktop.open_test(ProcessId(1), "Test".into(), 1280, 800, true);

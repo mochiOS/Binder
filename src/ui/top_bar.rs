@@ -280,12 +280,9 @@ impl SystemBar {
         ]
     }
     pub(crate) fn set_backdrop(&self, background: Color, theme: &Theme) -> bool {
-        let previous = self.palette.get().foreground;
-        let foreground = if background.contrast_ratio(previous) >= 4.5 {
-            previous
-        } else {
-            background.readable_foreground()
-        };
+        // Always choose from the current backdrop. Both colors can meet
+        // minimum contrast on midtones, so keeping the old one is ambiguous.
+        let foreground = background.readable_foreground();
         let palette = ChromePalette {
             foreground,
             background: theme.design_system.theme(foreground == Color::WHITE).shell.bar_background,
@@ -751,6 +748,10 @@ mod tests {
             (Theme::MATERIAL_LIGHT, Color::WHITE, Color::BLACK),
             (Theme::MATERIAL_DARK, Color::BLACK, Color::WHITE),
             (Theme::LIGHT, Color::WHITE, Color::BLACK),
+            // Both colors meet 4.5:1. The result must not depend on the
+            // previous window or on the order wallpaper and shell appear.
+            (Theme::DARK, Color::rgb(117, 117, 117), Color::WHITE),
+            (Theme::LIGHT, Color::rgb(118, 118, 118), Color::BLACK),
             (Theme::DARK, Color::BLACK, Color::WHITE),
         ] {
             let surface = theme.shell.bar_background;
