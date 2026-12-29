@@ -1052,6 +1052,7 @@ impl<C: View> View for ControlCenterLayer<C> {
         context: &mut EventContext<'_>,
     ) -> EventResult {
         let was_open = self.open.get();
+        let was_capturing = was_open || self.notification_open.get();
         let result = if let ViewEvent::Touch{id,phase,position}=*event
             && was_open && (position.y>=bounds.origin.y+PANEL_TOP || self.interaction.borrow().touch.is_some()){
             self.touch_input(bounds,id,phase,position,context)
@@ -1064,8 +1065,9 @@ impl<C: View> View for ControlCenterLayer<C> {
             state.pressed=None;
             state.layout=LayoutState::default();
         }
-        if !self.external_transition && was_open != is_open {
-            context.set_keyboard_capture(is_open);
+        let capturing = is_open || self.notification_open.get();
+        if !self.external_transition && was_capturing != capturing {
+            context.set_keyboard_capture(capturing);
         }
         result
     }

@@ -230,6 +230,7 @@ pub(crate) fn view(
         super::popup_menu::PopupMenu::new(
             root, os_menu, menu_open.clone(), control_center_open.clone(), menu_interaction,
         );
+    root.notification_open = Some(notification_center_open.clone());
     root.windows = Some(windows.clone());
     let root = super::spotlight::SpotlightLayer::new(
         root,

@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::platform::{AppInfo, DesktopPlatform, UserNotification};
 use viewkit::{
+    accessibility::{AccessibilityNode, AccessibilityRole},
     animation::{Animation, Easing, interpolate},
     event::{EventContext, EventResult, ViewEvent},
     platform::PointerButton,
@@ -190,6 +191,7 @@ pub(crate) struct NotificationCenterInteraction {
     scroll: Cell<f32>,
     controls: RefCell<HashMap<Hit, ButtonInteractionState>>,
     was_open: Cell<bool>,
+    keyboard_row: Cell<Option<Hit>>,
 }
 
 impl NotificationCenterInteraction {
@@ -273,6 +275,13 @@ enum CenterPresentation {
 }
 
 impl CenterEntry {
+    fn hit(&self) -> Hit {
+        match self {
+            Self::Group { latest, .. } => Hit::Group(*latest),
+            Self::Notification(id) => Hit::Notification(*id),
+        }
+    }
+
     fn height(&self, theme: &Theme, presentation: CenterPresentation, scale: f32) -> f32 {
         if presentation == CenterPresentation::Tablet {
             return match self {
@@ -647,6 +656,44 @@ impl<C: View> NotificationCenterLayer<C> {
         grouped_entries(notifications, &self.interaction.expanded_groups.borrow())
     }
 
+    fn control_visible(&self, body: Rect, control: Rect) -> bool {
+        if self.is_tablet() {
+            return control.intersection(body) == Some(control);
+        }
+        // Comparing a reconstructed intersection size loses precision at fractional text scales.
+        control.origin.x >= body.origin.x && control.origin.y >= body.origin.y
+            && control.origin.x + control.size.width <= body.origin.x + body.size.width
+            && control.origin.y + control.size.height <= body.origin.y + body.size.height
+    }
+
+    fn row_in_view(&self, panel: Rect, notices: &[UserNotification], hit: Hit) -> bool {
+        let body = self.body_rect(panel);
+        self.visible_entries(panel, notices).iter().any(|(entry, row)| {
+            entry.hit() == hit && row.origin.y >= body.origin.y - 0.5
+                && row.origin.y + row.size.height.min(body.size.height)
+                    <= body.origin.y + body.size.height + 0.5
+        })
+    }
+
+    fn select_row(&self, panel: Rect, entries: &[CenterEntry], index: usize, context: &mut EventContext<'_>) {
+        let Some(entry) = entries.get(index) else {
+            self.interaction.keyboard_row.set(None);
+            context.clear_keyboard_focus();
+            context.request_redraw();
+            return;
+        };
+        let theme = Theme::current();
+        let height = |e: &CenterEntry| e.height(&theme, self.presentation, self.interaction.font_scale.get().max(1.0));
+        let top = entries[..index].iter().map(height).sum::<f32>();
+        let bottom = top + height(entry);
+        let scroll = self.interaction.scroll.get().max(bottom - self.body_rect(panel).size.height).min(top);
+        self.interaction.scroll.set(scroll);
+        let hit = entry.hit();
+        self.interaction.keyboard_row.set(Some(hit));
+        let identity = self.interaction.controls.borrow_mut().entry(hit).or_default().identity();
+        context.request_keyboard_focus_after_layout(identity);
+    }
+
     fn maximum_scroll(&self, panel: Rect, entries: &[CenterEntry]) -> f32 {
         let theme = Theme::current();
         (entries
@@ -885,10 +932,26 @@ impl<C: View> NotificationCenterLayer<C> {
             self.hovered.get(),
             Some(Hit::Notification(id) | Hit::Remove(id)) if id == notification.id
         );
+        let hit = Hit::Notification(notification.id);
+        let focused = self.interaction.keyboard_row.get() == Some(hit);
+        if !self.is_tablet() {
+            let mut node = AccessibilityNode::new(AccessibilityRole::Button, row);
+            node.identity = Some(self.interaction.controls.borrow_mut().entry(hit).or_default().identity());
+            let name = app.map(|a| a.name.as_str()).unwrap_or(&notification.bundle_id);
+            node.label = Some(format!("{name}、{}、{}", notification.title, notification.body));
+            node.focusable = true;
+            node.focused = focused;
+            context.record_accessibility(node);
+        }
         let card = if self.is_tablet() {
             Card::new()
                 .radius(CornerRadius::ExtraLarge)
                 .border(BorderStyle::None)
+        } else if focused {
+            Card::new().border(BorderStyle::custom(
+                theme.button.focus_ring.contrasting_outline_on(theme.card.background),
+                theme.button.focus_ring_width,
+            ))
         } else {
             Card::new()
         };
@@ -1152,6 +1215,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
         self.content.paint(bounds, context);
         if self.interaction.was_open.replace(self.open.get()) != self.open.get() && self.open.get()
         {
+            self.interaction.keyboard_row.set(None);
             let result = self.platform.borrow_mut().mark_all_notifications_read();
             self.interaction.failure.set(result.is_err().then_some(NotificationFailure::Read));
         }
@@ -1313,7 +1377,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                 }
             }
             let (_, control_bounds, control) = self.row_control(&entry, row, &apps);
-            if control_bounds.intersection(body) == Some(control_bounds) {
+            if self.control_visible(body, control_bounds) {
                 control.paint(control_bounds, context);
             }
         }
@@ -1404,6 +1468,82 @@ impl<C: View> View for NotificationCenterLayer<C> {
         }
         let notifications = self.platform.borrow().notifications();
         let (panel, _, _) = self.panel_presentation(bounds, Instant::now());
+        if !self.is_tablet() {
+            let selection = &self.interaction.keyboard_row;
+            match event {
+                ViewEvent::KeyboardCaptureDenied | ViewEvent::FocusChanged { focused: false } => {
+                    self.open.set(false);
+                    selection.set(None);
+                    context.request_redraw();
+                    return EventResult::Consumed;
+                }
+                ViewEvent::KeyPressed { key: Key::Tab, .. } => return EventResult::Ignored,
+                ViewEvent::PointerPressed { .. } => selection.set(None),
+                ViewEvent::KeyboardFocusRequested { bounds: target } => {
+                    selection.set(target.and_then(|rect| self.visible_entries(panel, &notifications)
+                        .into_iter().find_map(|(entry, row)| (rect == row).then(|| entry.hit()))));
+                    if let Some(hit) = selection.get()
+                        && !self.row_in_view(panel, &notifications, hit)
+                    {
+                        let entries = self.entries(&notifications);
+                        if let Some(index) = entries.iter().position(|e| e.hit() == hit) {
+                            self.select_row(panel, &entries, index, context);
+                        }
+                    }
+                    context.request_redraw_in(panel);
+                }
+                ViewEvent::KeyPressed { key, modifiers } if *modifiers == KeyModifiers::default() => {
+                    let entries = self.entries(&notifications);
+                    let current = entries.iter().position(|entry| Some(entry.hit()) == selection.get());
+                    if !entries.is_empty() {
+                        let last = entries.len() - 1;
+                        let next = match key {
+                            Key::Home => Some(0),
+                            Key::End => Some(last),
+                            Key::ArrowUp => Some(current.map_or(last, |i| i.saturating_sub(1))),
+                            Key::ArrowDown => Some(current.map_or(0, |i| (i + 1).min(last))),
+                            _ => None,
+                        };
+                        if let Some(index) = next {
+                            self.select_row(panel, &entries, index, context);
+                            return EventResult::Consumed;
+                        }
+                    }
+                    if let Some(index) = current {
+                        if matches!(key, Key::Delete | Key::Enter | Key::Space)
+                            && !self.row_in_view(panel, &notifications, entries[index].hit())
+                        {
+                            self.select_row(panel, &entries, index, context);
+                            return EventResult::Consumed;
+                        }
+                        match (key, entries[index].hit()) {
+                            (Key::Enter | Key::Space, hit) => {
+                                self.apply(hit, &notifications);
+                                context.request_redraw();
+                                return EventResult::Consumed;
+                            }
+                            (Key::Delete, Hit::Notification(id)) => {
+                                self.apply(Hit::Remove(id), &notifications);
+                                // Groups can disappear or reorder when the newest item is removed.
+                                let updated = self.platform.borrow().notifications();
+                                let remaining = self.entries(&updated);
+                                let bundle = notifications.iter().find(|n| n.id == id).map(|n| &n.bundle_id);
+                                let next = remaining.iter().enumerate().filter_map(|(i, entry)| {
+                                    let CenterEntry::Notification(candidate) = entry else { return None };
+                                    let item = updated.iter().find(|n| n.id == *candidate)?;
+                                    (Some(&item.bundle_id) == bundle).then_some((i, item.id))
+                                }).min_by_key(|(i, candidate)| (*candidate != id, i.abs_diff(index)))
+                                    .map_or(index.min(remaining.len().saturating_sub(1)), |(i, _)| i);
+                                self.select_row(panel, &remaining, next, context);
+                                return EventResult::Consumed;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let bar_position = match event {
             ViewEvent::PointerMoved { position }
             | ViewEvent::PointerPressed { position, .. }
@@ -1425,7 +1565,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
         let body = self.body_rect(panel);
         for (entry, row) in self.visible_entries(panel, &notifications) {
             let control = self.row_control(&entry, row, &apps);
-            if control.1.intersection(body) == Some(control.1) {
+            if self.control_visible(body, control.1) {
                 controls.push(control);
             }
         }
@@ -1506,6 +1646,9 @@ impl<C: View> View for NotificationCenterLayer<C> {
                 let maximum = self.maximum_scroll(panel, &self.entries(&notifications));
                 let next = (self.interaction.scroll.get() - delta_y).clamp(0.0, maximum);
                 if self.interaction.scroll.replace(next) != next {
+                    if !self.is_tablet() && self.interaction.keyboard_row.take().is_some() {
+                        context.clear_keyboard_focus();
+                    }
                     context.request_redraw_in(panel);
                 }
             }
@@ -1655,27 +1798,61 @@ mod tests {
         }
     }
 
+    use crate::platform::{PlatformError, SystemAction, SystemBarState};
+
+    #[derive(Default)]
+    struct Inbox(Vec<UserNotification>);
+    impl DesktopPlatform for Inbox {
+        fn system_bar_state(&self) -> Result<SystemBarState, PlatformError> {
+            Ok(SystemBarState::default())
+        }
+        fn refresh(&mut self) -> Result<bool, PlatformError> { Ok(false) }
+        fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
+            panic!("unexpected system action");
+        }
+        fn remove_notification(&mut self, id: u64) -> Result<(), PlatformError> {
+            self.0.retain(|n| n.id != id);
+            Ok(())
+        }
+        fn notifications(&self) -> Vec<UserNotification> { self.0.clone() }
+    }
+
+    #[test]
+    fn deleting_latest_keeps_the_same_sender_when_a_group_disappears() {
+        for expanded in [true, false] {
+            let inbox = Rc::new(RefCell::new(Inbox(vec![
+                notice(3, "a", 3), notice(2, "b", 2), notice(1, "a", 1),
+            ])));
+            let layer = NotificationCenterLayer::new(Rectangle::new(), State::new(true),
+                inbox.clone(), State::new(Vec::new()), Rc::default(), Rc::default());
+            let theme = Theme::current();
+            let mut text = viewkit::typography::TextMeasurer::new();
+            let mut context = EventContext::new(&theme, &theme.typography, &mut text);
+            let bounds = Rect::new(0., 0., 1280., 800.);
+            let mut press = |key| {
+                layer.handle_event(bounds, &ViewEvent::KeyPressed {
+                    key, modifiers: KeyModifiers::default(),
+                }, &mut context);
+            };
+            press(Key::ArrowDown);
+            if expanded { press(Key::Enter); }
+            press(Key::ArrowDown);
+            press(Key::Delete);
+            assert_eq!(layer.interaction.keyboard_row.get(), Some(Hit::Notification(1)));
+            press(Key::Delete);
+            assert_eq!(inbox.borrow().0[0].id, 2);
+            assert_eq!(inbox.borrow().0.len(), 1);
+        }
+    }
+
     #[test]
     fn banner_delivery_and_removal_repaint_the_surface_and_release_input() {
-        use crate::platform::{PlatformError, SystemAction, SystemBarState};
+
         use viewkit::{
             draw_command::{DisplayList, DrawCommand},
             typography::TextMeasurer,
             view::RedrawSchedule,
         };
-
-        #[derive(Default)]
-        struct Inbox(Vec<UserNotification>);
-        impl DesktopPlatform for Inbox {
-            fn system_bar_state(&self) -> Result<SystemBarState, PlatformError> {
-                Ok(SystemBarState::default())
-            }
-            fn refresh(&mut self) -> Result<bool, PlatformError> { Ok(false) }
-            fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
-                panic!("unexpected system action");
-            }
-            fn notifications(&self) -> Vec<UserNotification> { self.0.clone() }
-        }
 
         let inbox = Rc::new(RefCell::new(Inbox::default()));
         let layer = NotificationCenterLayer::new(

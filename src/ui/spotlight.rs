@@ -126,6 +126,7 @@ impl SpotlightState {
 enum SearchAction {
     Application(AppInfo),
     Settings,
+    Notifications,
     File(PathBuf),
     System(SystemAction),
     Calculation(String),
@@ -507,6 +508,11 @@ impl<C: View> SpotlightLayer<C> {
                 self.pending_activation.borrow_mut().queue(app);
                 self.close(context);
             }
+            SearchAction::Notifications => {
+                self.close(context);
+                self.notification_center_open.set(true);
+                context.set_keyboard_capture(true);
+            }
             SearchAction::Settings => {
                 self.pending_activation
                     .borrow_mut()
@@ -724,6 +730,15 @@ fn build_results(
     }));
 
     if !normalized.is_empty() {
+        let center = ("Notification Center", "通知センター");
+        if matches_names(&normalized, center, &["notifications", "通知一覧"]) {
+            results.push(SearchResult {
+                title: language.text(center.0, center.1).into(),
+                subtitle: language.text("Show notifications", "通知を表示").into(),
+                symbol: SymbolName::Bell,
+                action: SearchAction::Notifications,
+            });
+        }
         for &(names, keywords) in SETTINGS_ITEMS {
             if matches_names(&normalized, names, keywords) {
                 results.push(SearchResult {
@@ -1350,6 +1365,16 @@ mod tests {
         assert_eq!(calculate("-8 / 2"), Some(-4.0));
         assert_eq!(calculate("1 / 0"), None);
         assert_eq!(calculate("hello"), None);
+    }
+
+    #[test]
+    fn notification_center_is_distinct_from_notification_settings() {
+        for query in ["notifications", "通知センター", "通知一覧"] {
+            let results = build_results(query, &[], &[], Language::Japanese, SystemAction::available);
+            assert!(matches!(results[0].action, SearchAction::Notifications));
+        }
+        let results = build_results("通知", &[], &[], Language::Japanese, SystemAction::available);
+        assert!(results.iter().any(|r| matches!(r.action, SearchAction::Settings)));
     }
 
     #[test]

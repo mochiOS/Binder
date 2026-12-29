@@ -50,6 +50,7 @@ pub(crate) struct PopupMenu<C> {
     content: C,
     menu: Menu,
 
+    pub(super) notification_open: Option<State<bool>>,
     pub(super) windows: Option<State<crate::window::DesktopWindows>>,
     open: State<bool>,
     control_center_open: State<bool>,
@@ -71,6 +72,7 @@ where
     ) -> Self {
         Self {
             content,
+            notification_open: None,
             windows: None,
             menu,
             open,
@@ -175,7 +177,8 @@ where
         let result = self.handle_input(bounds, event, context);
         let is_open = capture();
         if was_open != is_open {
-            context.set_keyboard_capture(is_open || self.control_center_open.get());
+            context.set_keyboard_capture(is_open || self.control_center_open.get()
+                || self.notification_open.as_ref().is_some_and(|open| open.get()));
         }
         result
     }
