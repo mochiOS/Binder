@@ -30,8 +30,82 @@ struct NotificationBanner {
     paused_remaining: Option<Duration>,
 }
 
+// Store measurements, not screen coordinates: the panel moves during its transition.
+#[derive(Clone, Copy, Default)]
+struct HeaderSizes {
+    title: Size,
+    focus: Size,
+    clear: Size,
+}
+
+struct Header {
+    title: Rect,
+    focus: Rect,
+    clear: Rect,
+    height: f32,
+}
+
+impl HeaderSizes {
+    fn layout(self, panel: Rect, theme: &Theme) -> Header {
+        let inset = ui_size::HEADER_INSET;
+        let gap = theme.spacing.small;
+        let available = (panel.size.width - 2.0 * inset).max(0.0);
+        let mut focus = self.focus.width.max(ui_size::CLEAR_WIDTH);
+        let mut clear = self.clear.width;
+        let between = if clear > 0.0 { gap } else { 0.0 };
+        let room = (available - between).max(0.0);
+        if focus + clear > room {
+            let ratio = room / (focus + clear);
+            focus *= ratio;
+            clear *= ratio;
+        }
+        let x = panel.origin.x + panel.size.width - inset - clear;
+        let left = x - between - focus;
+        let title_x = panel.origin.x + PANEL_PADDING;
+        let stacked = title_x + self.title.width + gap > left;
+        let height = self.focus.height.max(self.clear.height).max(ui_size::CLEAR_HEIGHT);
+        let y = panel.origin.y + inset + if stacked { self.title.height + gap } else { 0.0 };
+        let title_y = if stacked { panel.origin.y + inset } else { y + (height - self.title.height) * 0.5 };
+        Header {
+            title: Rect::new(title_x, title_y, if stacked {
+                (panel.size.width - 2.0 * PANEL_PADDING).max(0.0)
+            } else {
+                (left - gap - title_x).max(0.0)
+            }, self.title.height),
+            focus: Rect::new(left, y, focus, height),
+            clear: Rect::new(x, y, clear, height),
+            height: (y - panel.origin.y + height + gap).max(HEADER_HEIGHT),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RowText {
+    caption: f32,
+    title: f32,
+    title_top: f32,
+    body_top: f32,
+    body: f32,
+}
+
+impl RowText {
+    fn new(theme: &Theme, scale: f32) -> Self {
+        let caption = (theme.typography.caption.line_height * scale).ceil();
+        let title = (theme.typography.label.line_height * scale).ceil();
+        let title_top = ui_size::TITLE_TOP.max(UiSpacing::DEFAULT.small + caption + theme.spacing.extra_small);
+        let body_top = ui_size::BODY_TOP.max(title_top + title + theme.spacing.extra_small);
+        Self { caption, title, title_top, body_top, body: 2.0 * caption }
+    }
+
+    fn height(self, theme: &Theme) -> f32 {
+        ROW_HEIGHT.max(self.body_top + self.body + theme.spacing.medium + theme.spacing.small)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct NotificationCenterInteraction {
+    header: Cell<HeaderSizes>,
+    font_scale: Cell<f32>,
     banner_initialized: Cell<bool>,
     known_notification_ids: RefCell<HashSet<u64>>,
     pending_banners: RefCell<VecDeque<u64>>,
@@ -83,7 +157,7 @@ enum CenterPresentation {
 }
 
 impl CenterEntry {
-    fn height(&self, theme: &Theme, presentation: CenterPresentation) -> f32 {
+    fn height(&self, theme: &Theme, presentation: CenterPresentation, scale: f32) -> f32 {
         if presentation == CenterPresentation::Tablet {
             return match self {
                 Self::Group { .. } => theme.controls.touch_height + theme.spacing.small,
@@ -98,8 +172,10 @@ impl CenterEntry {
             };
         }
         match self {
-            Self::Group { .. } => theme.layout.control_height + theme.spacing.small,
-            Self::Notification(_) => ROW_HEIGHT,
+            Self::Group { .. } => theme.layout.control_height.max(
+                theme.typography.label.line_height * scale + theme.spacing.small
+            ) + theme.spacing.small,
+            Self::Notification(_) => RowText::new(theme, scale).height(theme),
         }
     }
 }
@@ -436,6 +512,9 @@ impl<C: View> NotificationCenterLayer<C> {
     }
 
     fn focus_rect(&self, panel: Rect) -> Rect {
+        if !self.is_tablet() {
+            return self.interaction.header.get().layout(panel, &Theme::current()).focus;
+        }
         let mut rect = self.clear_rect(panel);
         rect.origin.x -= ui_size::CLEAR_WIDTH + Theme::current().spacing.small;
         rect.size.width = ui_size::CLEAR_WIDTH;
@@ -458,12 +537,7 @@ impl<C: View> NotificationCenterLayer<C> {
                 size,
             );
         }
-        Rect::new(
-            panel.origin.x + panel.size.width - ui_size::CLEAR_INSET,
-            panel.origin.y + ui_size::HEADER_INSET,
-            ui_size::CLEAR_WIDTH,
-            ui_size::CLEAR_HEIGHT,
-        )
+        self.interaction.header.get().layout(panel, &Theme::current()).clear
     }
 
     fn body_rect(&self, panel: Rect) -> Rect {
@@ -477,11 +551,12 @@ impl<C: View> NotificationCenterLayer<C> {
                 (panel.size.height - header).max(0.0),
             );
         }
+        let header = self.interaction.header.get().layout(panel, &Theme::current()).height;
         Rect::new(
             panel.origin.x + PANEL_PADDING,
-            panel.origin.y + HEADER_HEIGHT,
+            panel.origin.y + header,
             (panel.size.width - PANEL_PADDING * 2.0).max(0.0),
-            (panel.size.height - HEADER_HEIGHT - PANEL_PADDING).max(0.0),
+            (panel.size.height - header - PANEL_PADDING).max(0.0),
         )
     }
 
@@ -493,7 +568,7 @@ impl<C: View> NotificationCenterLayer<C> {
         let theme = Theme::current();
         (entries
             .iter()
-            .map(|entry| entry.height(&theme, self.presentation))
+            .map(|entry| entry.height(&theme, self.presentation, self.interaction.font_scale.get().max(1.0)))
             .sum::<f32>()
             - self.body_rect(panel).size.height)
             .max(0.0)
@@ -517,7 +592,7 @@ impl<C: View> NotificationCenterLayer<C> {
         entries
             .into_iter()
             .filter_map(|entry| {
-                let height = entry.height(&theme, self.presentation);
+                let height = entry.height(&theme, self.presentation, self.interaction.font_scale.get().max(1.0));
                 let row = Rect::new(
                     body.origin.x,
                     y,
@@ -758,16 +833,17 @@ impl<C: View> NotificationCenterLayer<C> {
         } else {
             row.origin.x + ui_size::CONTENT_LEFT
         };
+        let metrics = RowText::new(&theme, self.interaction.font_scale.get().max(1.0));
         let header_top = if self.is_tablet() { inset } else { UiSpacing::DEFAULT.small };
         let title_top = if self.is_tablet() {
             header_top + theme.typography.caption.line_height + theme.spacing.extra_small
         } else {
-            ui_size::TITLE_TOP
+            metrics.title_top
         };
         let body_top = if self.is_tablet() {
             title_top + theme.typography.label.line_height + theme.spacing.extra_small
         } else {
-            ui_size::BODY_TOP
+            metrics.body_top
         };
         let text_width = (row.origin.x + row.size.width - inset - text_x).max(0.0);
         let timestamp_right = if self.is_tablet() {
@@ -781,6 +857,7 @@ impl<C: View> NotificationCenterLayer<C> {
             .map(|application| application.name.as_str())
             .unwrap_or(notification.bundle_id.as_str());
         Text::styled(app_name, TextRole::Caption)
+            .single_line(!self.is_tablet())
             .weight(650)
             .color(theme.shell.secondary_text)
             .paint(
@@ -788,7 +865,7 @@ impl<C: View> NotificationCenterLayer<C> {
                     text_x,
                     row.origin.y + header_top,
                     (timestamp_right - ui_size::TIMESTAMP_WIDTH - theme.spacing.small - text_x).max(0.0),
-                    theme.typography.caption.line_height,
+                    metrics.caption,
                 ),
                 context,
             );
@@ -819,7 +896,7 @@ impl<C: View> NotificationCenterLayer<C> {
                     timestamp_right - ui_size::TIMESTAMP_WIDTH,
                     row.origin.y + header_top,
                     ui_size::TIMESTAMP_WIDTH,
-                    theme.typography.caption.line_height,
+                    metrics.caption,
                 ),
                 context,
             );
@@ -830,6 +907,7 @@ impl<C: View> NotificationCenterLayer<C> {
             );
         }
         Text::styled(&notification.title, TextRole::Label)
+            .single_line(!self.is_tablet())
             .weight(650)
             .color(theme.shell.primary_text)
             .paint(
@@ -837,7 +915,7 @@ impl<C: View> NotificationCenterLayer<C> {
                     text_x,
                     row.origin.y + title_top,
                     (text_width - if self.is_tablet() { theme.controls.touch_height } else { 0.0 }).max(0.0),
-                    theme.typography.label.line_height,
+                    metrics.title,
                 ),
                 context,
             );
@@ -858,7 +936,7 @@ impl<C: View> NotificationCenterLayer<C> {
                 if self.is_tablet() {
                     theme.typography.body.line_height * 2.0
                 } else {
-                    UiSpacing::DEFAULT.double_extra_large
+                    metrics.body
                 },
             ),
             context,
@@ -1032,29 +1110,33 @@ impl<C: View> View for NotificationCenterLayer<C> {
             context.record_accessibility(scope);
         }
         let theme = Theme::current();
-        if !self.is_tablet() || !notifications.is_empty() {
+        let focus = self.focus_control().accessibility_checked(focus_enabled);
+        let clear = (!notifications.is_empty()).then(|| self.clear_control());
+        if !self.is_tablet() {
+            self.interaction.font_scale.set(context.text_measurer.font_scale());
+            let title = Text::styled(self.language().text("Notifications", "通知"), TextRole::TitleSmall)
+                .single_line(true)
+                .color(theme.shell.primary_text);
+            let mut measure = MeasureContext {
+                theme: context.theme,
+                typography: context.typography,
+                text_measurer: context.text_measurer,
+            };
+            let natural = Constraints::loose(Size::new(f32::INFINITY, f32::INFINITY));
+            let sizes = HeaderSizes {
+                title: title.measure(natural, &mut measure),
+                focus: focus.measure(natural, &mut measure),
+                clear: clear.as_ref().map(|b| b.measure(natural, &mut measure)).unwrap_or_default(),
+            };
+            self.interaction.header.set(sizes);
+            title.paint(sizes.layout(panel, &theme).title, context);
+        } else if !notifications.is_empty() {
             Text::styled(self.language().text("Notifications", "通知"), TextRole::TitleSmall)
-                .color(if self.is_tablet() {
-                    Color::WHITE
-                } else {
-                    theme.shell.primary_text
-                })
+                .color(Color::WHITE)
                 .paint(
                     Rect::new(
-                        panel.origin.x
-                            + if self.is_tablet() {
-                                theme.spacing.extra_small
-                            } else {
-                                PANEL_PADDING
-                            },
-                        panel.origin.y
-                            + if self.is_tablet() {
-                                (theme.controls.touch_height
-                                    - theme.typography.title_small.line_height)
-                                    * 0.5
-                            } else {
-                                UiSpacing::DEFAULT.medium
-                            },
+                        panel.origin.x + theme.spacing.extra_small,
+                        panel.origin.y + (theme.controls.touch_height - theme.typography.title_small.line_height) * 0.5,
                         (panel.size.width - theme.controls.touch_height - theme.spacing.small)
                             .max(0.0),
                         theme.typography.title_small.line_height,
@@ -1062,9 +1144,9 @@ impl<C: View> View for NotificationCenterLayer<C> {
                     context,
                 );
         }
-        self.focus_control().paint(self.focus_rect(panel), context);
-        if !notifications.is_empty() {
-            self.clear_control().paint(self.clear_rect(panel), context);
+        focus.paint(self.focus_rect(panel), context);
+        if let Some(clear) = clear {
+            clear.paint(self.clear_rect(panel), context);
         }
         if notifications.is_empty() {
             let body = self.body_rect(panel);
@@ -1102,7 +1184,8 @@ impl<C: View> View for NotificationCenterLayer<C> {
                             panel.origin.y + panel.size.height * 0.48
                         },
                         panel.size.width,
-                        UiSpacing::DEFAULT.extra_large,
+                        UiSpacing::DEFAULT.extra_large.max(theme.typography.label.line_height
+                            * self.interaction.font_scale.get()),
                     ),
                     context,
                 );
@@ -1274,7 +1357,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
             consumed |= control.handle_event(frame, event, context).is_consumed();
             if control.interaction().take_clicked() {
                 self.apply(hit, &notifications);
-                context.request_redraw_in(self.panel_damage(bounds));
+                context.request_redraw();
                 return EventResult::Consumed;
             }
         }
@@ -1352,6 +1435,44 @@ impl<C: View> View for NotificationCenterLayer<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_header_keeps_measured_actions_clear_of_the_title() {
+        let panel = Rect::new(876., 47., PANEL_WIDTH, 620.);
+        for (title, focus, clear, stacked) in [
+            (42., 78., 62., false),
+            (160., 135., 110., true),
+            (160., 135., 0., false),
+        ] {
+            let sizes = HeaderSizes {
+                title: Size::new(title, 36.),
+                focus: Size::new(focus, 42.),
+                clear: Size::new(clear, 42.),
+            };
+            let layout = sizes.layout(panel, &Theme::LIGHT);
+            assert!(layout.title.size.width >= title);
+            assert!(layout.focus.size.width >= focus);
+            assert!(layout.clear.size.width >= clear);
+            assert!(layout.title.intersection(layout.focus).is_none());
+            assert!(layout.focus.intersection(layout.clear).is_none());
+            assert_eq!(layout.title.origin.y + layout.title.size.height <= layout.focus.origin.y, stacked);
+            assert!(layout.focus.origin.y + layout.focus.size.height < panel.origin.y + layout.height);
+        }
+    }
+
+    #[test]
+    fn desktop_notification_rows_fit_source_title_and_two_body_lines() {
+        for theme in [Theme::LIGHT, Theme::DARK] {
+            for scale in [1.0, 1.5, 2.0] {
+                let text = RowText::new(&theme, scale);
+                assert!(text.title_top >= theme.spacing.small + text.caption);
+                assert!(text.body_top >= text.title_top + text.title);
+                assert!(text.body >= 2.0 * theme.typography.caption.line_height * scale);
+                let height = CenterEntry::Notification(1).height(&theme, CenterPresentation::Panel, scale);
+                assert!(height - theme.spacing.small >= text.body_top + text.body);
+            }
+        }
+    }
 
     fn notice(id: u64, bundle: &str, created_at: u64) -> UserNotification {
         UserNotification {
