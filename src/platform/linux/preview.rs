@@ -868,6 +868,70 @@ mod notification_tests {
     use super::*;
 
     #[test]
+    fn preview_receives_appcore_notification_from_a_live_child() {
+        const BUNDLE: &str = "org.example.notifications";
+        const CHILD: &str = "MOCHIOS_NOTIFICATION_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            use viewkit::prelude::*;
+
+            struct Sender;
+            impl App for Sender {
+                type Body = Text;
+
+                fn new() -> Self {
+                    appcore::UserNotification::new(BUNDLE, "Saved")
+                        .body("Document saved.")
+                        .deliver()
+                        .unwrap();
+                    Self
+                }
+
+                fn body(&self, _: &ViewContext) -> Text {
+                    Text::label("Saved")
+                }
+            }
+
+            assert!(std::env::var_os(SOCKET_ENV).is_some());
+            run::<Sender>().unwrap();
+            return;
+        }
+
+        let mut desktop = PreviewDesktop::new().unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "platform::linux::preview::notification_tests::preview_receives_appcore_notification_from_a_live_child"])
+            .env(CHILD, "1")
+            .env(SOCKET_ENV, desktop.directory.join("viewkit.sock"))
+            .spawn()
+            .unwrap();
+        let owner = ProcessId(child.id());
+        desktop.children.insert(owner, Application {
+            child,
+            bundle_id: BUNDLE.into(),
+            started: Instant::now(),
+            connection: None,
+            pending: VecDeque::new(),
+            windows: HashMap::new(),
+            local_windows: HashSet::new(),
+            background: false,
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while desktop.posted_notifications.is_empty() {
+            desktop.poll().unwrap();
+            assert!(desktop.children.contains_key(&owner), "sender exited early");
+            assert!(Instant::now() < deadline, "notification did not arrive");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let [notice] = desktop.posted_notifications.as_slice() else {
+            panic!("expected exactly one notification");
+        };
+        assert_eq!(notice.id >> 32, u64::from(owner.0));
+        assert_eq!(notice.bundle_id, BUNDLE);
+        assert_eq!(notice.title, "Saved");
+        assert_eq!(notice.body, "Document saved.");
+        assert!(!notice.read);
+    }
+
+    #[test]
     fn preview_notifications_require_the_authenticated_owner_and_valid_text() {
         let pid = ProcessId(42);
         let id = (42u64 << 32) | 1;
