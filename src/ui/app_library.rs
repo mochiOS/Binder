@@ -654,9 +654,13 @@ where
                     (area.size.width - UiSpacing::DEFAULT.medium).max(0.0), SECTION_HEIGHT), context);
             context.display_list.push(viewkit::draw_command::DrawCommand::PushClip { rect: area });
             if ids.is_empty() {
-                let empty = if pinned && self.interaction.search.value().trim().is_empty() {
+                let empty = if !pinned {
+                    self.language.text("No applications found", "アプリケーションが見つかりません")
+                } else if self.interaction.search.value().trim().is_empty() {
                     self.language.text("Right-click an app to pin it", "アプリを右クリックして固定")
-                } else { self.language.text("No applications found", "アプリケーションが見つかりません") };
+                } else {
+                    self.language.text("No matching pinned apps", "ピン留めしたアプリに一致するものはありません")
+                };
                 Text::styled(empty, TextRole::Caption).color(context.theme.shell.tertiary_text)
                     .paint(Rect::new(area.origin.x + ui_size::LABEL_INSET, area.origin.y + UiSpacing::DEFAULT.small,
                         (area.size.width - UiSpacing::DEFAULT.medium).max(0.0), UiSpacing::DEFAULT.huge), context);
@@ -1071,6 +1075,32 @@ mod tests {
                     assert!(labels.contains(&expected), "missing {expected} in {labels:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn unpinned_search_result_does_not_report_an_empty_catalog() {
+        use viewkit::{draw_command::{DisplayList, DrawCommand}, typography::TextMeasurer};
+        for (language, missing, pinned) in [
+            (Language::English, "No applications found", "No matching pinned apps"),
+            (Language::Japanese, "アプリケーションが見つかりません", "ピン留めしたアプリに一致するものはありません"),
+        ] {
+            let layer = input_layer(true, language);
+            layer.apps.set(vec![app("Edit", "org.mochios.edit", "mochiOS")]);
+            let bounds = Rect::new(0., 0., 1280., 800.);
+            let mut text = TextMeasurer::new();
+            let theme = Theme::LIGHT;
+            layer.handle_event(bounds, &ViewEvent::TextInput { text: "edit".into() },
+                &mut EventContext::new(&theme, &theme.typography, &mut text));
+            let mut list = DisplayList::new();
+            layer.paint(bounds, &mut PaintContext::new(&mut list, &theme, &theme.typography, &mut text));
+            let labels: Vec<_> = list.commands().iter().filter_map(|draw| match draw {
+                DrawCommand::DrawText { command } => Some(command.text.as_str()),
+                _ => None,
+            }).collect();
+            assert!(labels.contains(&"Edit"));
+            assert!(labels.contains(&pinned));
+            assert!(!labels.contains(&missing));
         }
     }
 
