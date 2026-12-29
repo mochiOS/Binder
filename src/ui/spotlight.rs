@@ -33,11 +33,24 @@ pub(crate) struct SpotlightState {
 enum FileIndex {
     #[default]
     Idle,
-    Scanning { _notification: UiSubscription },
+    Scanning { _notification: UiSubscription, stale: bool },
     Ready(Vec<PathBuf>),
 }
 
+fn searches_files(query: &str) -> bool {
+    query.trim().chars().nth(1).is_some()
+}
+
 impl FileIndex {
+    fn invalidate(&mut self) {
+        // Keep the subscription until the worker finishes. Repeated opens
+        // must not start concurrent walks of the same home directory.
+        match self {
+            Self::Scanning { stale, .. } => *stale = true,
+            _ => *self = Self::Idle,
+        }
+    }
+
     fn files(&self) -> &[PathBuf] {
         match self {
             Self::Ready(files) => files,
@@ -61,6 +74,26 @@ impl Default for SpotlightState {
 }
 
 impl SpotlightState {
+    fn refresh_files(state: &Rc<RefCell<Self>>) {
+        let current = state.borrow();
+        if !current.open || !searches_files(&current.search.value()) {
+            return;
+        }
+        drop(current);
+        if let Err(error) = Self::request_file_index(state, index_home_files) {
+            binder_error!("Spotlight file search could not start: {error}");
+        }
+    }
+
+    fn finish_scan(&mut self, files: Vec<PathBuf>) -> bool {
+        if matches!(self.file_index, FileIndex::Scanning { stale: true, .. }) {
+            self.file_index = FileIndex::Idle;
+            return true;
+        }
+        self.file_index = FileIndex::Ready(files);
+        false
+    }
+
     fn request_file_index(
         state: &Rc<RefCell<Self>>,
         scan: impl FnOnce() -> Vec<PathBuf> + Send + 'static,
@@ -72,7 +105,10 @@ impl SpotlightState {
         let weak = Rc::downgrade(state);
         let subscription = UiSubscription::new(move || {
             if let (Some(state), Ok(files)) = (weak.upgrade(), receive.try_recv()) {
-                state.borrow_mut().file_index = FileIndex::Ready(files);
+                let refresh = state.borrow_mut().finish_scan(files);
+                if refresh {
+                    Self::refresh_files(&state);
+                }
             }
         }).map_err(io::Error::other)?;
         let notify = subscription.notifier();
@@ -81,7 +117,7 @@ impl SpotlightState {
                 notify.notify();
             }
         })?;
-        state.borrow_mut().file_index = FileIndex::Scanning { _notification: subscription };
+        state.borrow_mut().file_index = FileIndex::Scanning { _notification: subscription, stale: false };
         Ok(())
     }
 }
@@ -213,9 +249,6 @@ impl<C: View> SpotlightLayer<C> {
             state.ignore_next_space = true;
             state.pressed_result = None;
         }
-        if let Err(error) = SpotlightState::request_file_index(&self.state, index_home_files) {
-            binder_error!("Spotlight file search could not start: {error}");
-        }
         self.hovered.set(None);
     }
 
@@ -226,6 +259,7 @@ impl<C: View> SpotlightLayer<C> {
         }
         context.set_keyboard_capture(false);
         state.open = false;
+        state.file_index.invalidate();
         state.search.set_value("");
         state.search.set_focused(false);
         state.selected = 0;
@@ -353,6 +387,7 @@ impl<C: View> SpotlightLayer<C> {
         let previous = interaction.value();
         let _ = self.search_field().handle_event(search, event, context);
         if interaction.value() != previous {
+            SpotlightState::refresh_files(&self.state);
             let mut state = self.state.borrow_mut();
             state.selected = 0;
             state.first_visible = 0;
@@ -711,7 +746,7 @@ fn build_results(
                 });
             }
         }
-        if results.len() < MAX_RESULTS && normalized.chars().take(2).count() == 2 {
+        if results.len() < MAX_RESULTS && searches_files(query) {
             let file_slots = (MAX_RESULTS - results.len()).min(4);
             results.extend(
                 files
@@ -998,10 +1033,7 @@ mod tests {
 
     #[test]
     fn launcher_search_closes_and_clears_on_escape_focus_loss_and_capture_denial() {
-        let state = Rc::new(RefCell::new(SpotlightState {
-            file_index: FileIndex::Ready(Vec::new()),
-            ..SpotlightState::default()
-        }));
+        let state = Rc::new(RefCell::new(SpotlightState::default()));
         let layer = SpotlightLayer::new(
             Rectangle::new(),
             state.clone(),
@@ -1036,6 +1068,8 @@ mod tests {
                 &mut context,
             );
             assert!(state.borrow().open);
+            assert!(matches!(state.borrow().file_index, FileIndex::Idle));
+            state.borrow_mut().file_index = FileIndex::Ready(vec!["edit.txt".into()]);
             layer.handle_event(
                 bounds,
                 &ViewEvent::TextInput {
@@ -1046,6 +1080,7 @@ mod tests {
             assert_eq!(state.borrow().search.value(), "Edit");
             layer.handle_event(bounds, &close, &mut context);
             assert!(!state.borrow().open);
+            assert!(matches!(state.borrow().file_index, FileIndex::Idle));
             assert!(state.borrow().search.value().is_empty());
         }
     }
@@ -1088,6 +1123,31 @@ mod tests {
             layer.handle_event(bounds, &ViewEvent::TextInput { text: "かな".into() }, &mut context);
             assert_eq!(state.borrow().search.value(), "かな");
         });
+    }
+
+    #[test]
+    fn file_index_is_scoped_to_one_launcher_session() {
+        let state = Rc::new(RefCell::new(SpotlightState::default()));
+        state.borrow_mut().open = true;
+        for query in ["", " a ", " ふ "] {
+            state.borrow().search.set_value(query);
+            SpotlightState::refresh_files(&state);
+            assert!(matches!(state.borrow().file_index, FileIndex::Idle));
+        }
+        assert!(searches_files(" 写真 "));
+        let mut current = state.borrow_mut();
+        current.file_index = FileIndex::Ready(vec!["before.txt".into()]);
+        current.file_index.invalidate();
+        assert!(current.file_index.files().is_empty());
+        current.file_index = FileIndex::Scanning {
+            _notification: UiSubscription::new(|| {}).unwrap(),
+            stale: false,
+        };
+        current.file_index.invalidate();
+        current.file_index.invalidate();
+        assert!(current.finish_scan(vec!["late.txt".into()]));
+        assert!(matches!(current.file_index, FileIndex::Idle));
+        assert!(current.file_index.files().is_empty());
     }
 
     #[test]
