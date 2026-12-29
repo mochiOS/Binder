@@ -102,6 +102,79 @@ impl RowText {
     }
 }
 
+// Use one geometry for the painted surface, animation damage and pointer events.
+struct BannerLayout {
+    metrics: viewkit::theme::BannerMetrics,
+    source: f32,
+    title_top: f32,
+    title: f32,
+    body_top: f32,
+    body: f32,
+    enter: Duration,
+    exit: Duration,
+}
+
+impl BannerLayout {
+    fn new(theme: &Theme, scale: f32) -> Self {
+        let mut metrics = theme.banner_metrics();
+        let caption = (theme.typography.caption.line_height * scale).ceil();
+        let source = ui_size::SOURCE_HEIGHT.max(caption);
+        let title_top = ui_size::BANNER_TITLE_TOP.max(ui_size::HEADER_INSET + source);
+        let title = ui_size::BANNER_TITLE_HEIGHT.max((theme.typography.label.line_height * scale).ceil());
+        let body_top = ui_size::BANNER_BODY_TOP.max(title_top + title);
+        let body = ui_size::BANNER_BODY_HEIGHT.max(2.0 * caption);
+        metrics.height = metrics.height.max(body_top + body + theme.spacing.small);
+        let reduced = theme.motion.standard.duration.is_zero();
+        Self {
+            metrics, source, title_top, title, body_top, body,
+            enter: if reduced { Duration::ZERO } else { BANNER_ENTER_DURATION },
+            exit: if reduced { Duration::ZERO } else { BANNER_EXIT_DURATION },
+        }
+    }
+
+    fn contains(&self, rect: Rect, point: Point) -> bool {
+        let radius = self.metrics.radius.resolve(&Theme::current().radius, rect.size.width, rect.size.height);
+        rect.contains_rounded(radius, point)
+    }
+
+    fn target(&self, bounds: Rect) -> Rect {
+        let metrics = self.metrics;
+        let margin = metrics.margin.min(bounds.size.width * 0.5);
+        let width = metrics.width.min(bounds.size.width - margin * 2.0);
+        Rect::new(
+            bounds.origin.x + bounds.size.width - width - margin,
+            bounds.origin.y + super::desktop_metrics::SYSTEM_HEIGHT + metrics.margin,
+            width,
+            metrics.height,
+        )
+    }
+
+    fn rect(
+        &self,
+        bounds: Rect,
+        banner: NotificationBanner,
+        now: Instant,
+    ) -> (Rect, Option<Instant>) {
+        let target = self.target(bounds);
+        let hidden_y = bounds.origin.y - target.size.height - self.metrics.margin;
+        let animation = if let Some(started_at) = banner.dismiss_started_at {
+            Animation::new(started_at, self.exit).easing(Easing::EaseInOutCubic)
+        } else {
+            Animation::new(banner.presented_at, self.enter).easing(Easing::EaseOutCubic)
+        };
+        let sample = animation.sample(now);
+        let y = if banner.dismiss_started_at.is_some() {
+            interpolate(target.origin.y, hidden_y, sample.progress)
+        } else {
+            interpolate(hidden_y, target.origin.y, sample.progress)
+        };
+        (
+            Rect::new(target.origin.x, y, target.size.width, target.size.height),
+            sample.next_redraw_at,
+        )
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct NotificationCenterInteraction {
     header: Cell<HeaderSizes>,
@@ -163,11 +236,11 @@ impl NotificationFailure {
 }
 
 impl NotificationBanner {
-    fn new(id: u64, now: Instant) -> Self {
+    fn new(id: u64, now: Instant, enter: Duration) -> Self {
         Self {
             id,
             presented_at: now,
-            expires_at: now + BANNER_ENTER_DURATION + BANNER_VISIBLE_DURATION,
+            expires_at: now + enter + BANNER_VISIBLE_DURATION,
             dismiss_started_at: None,
             paused_remaining: None,
         }
@@ -339,15 +412,14 @@ impl<C: View> NotificationCenterLayer<C> {
             .borrow()
             .as_ref()
             .is_some_and(|banner| {
-                Self::banner_rect(bounds, *banner, Instant::now())
-                    .0
-                    .contains(position)
+                let layout = self.banner_layout();
+                layout.contains(layout.rect(bounds, *banner, Instant::now()).0, position)
             })
     }
 
-    fn banner_damage(bounds: Rect) -> Rect {
+    fn banner_damage(&self, bounds: Rect) -> Rect {
         let extent = Self::floating_extent();
-        let target = Self::banner_target_rect(bounds);
+        let target = self.banner_layout().target(bounds);
         let left = (target.origin.x - extent).max(bounds.origin.x);
         Rect::new(
             left,
@@ -362,40 +434,8 @@ impl<C: View> NotificationCenterLayer<C> {
         theme.surface.shadow_outset(&theme.shadows)
     }
 
-    fn banner_target_rect(bounds: Rect) -> Rect {
-        let metrics = Theme::current().banner_metrics();
-        let margin = metrics.margin.min(bounds.size.width * 0.5);
-        let width = metrics.width.min(bounds.size.width - margin * 2.0);
-        Rect::new(
-            bounds.origin.x + bounds.size.width - width - margin,
-            bounds.origin.y + super::desktop_metrics::SYSTEM_HEIGHT + metrics.margin,
-            width,
-            metrics.height,
-        )
-    }
-
-    fn banner_rect(
-        bounds: Rect,
-        banner: NotificationBanner,
-        now: Instant,
-    ) -> (Rect, Option<Instant>) {
-        let target = Self::banner_target_rect(bounds);
-        let hidden_y = bounds.origin.y - target.size.height - Theme::current().banner_metrics().margin;
-        let animation = if let Some(started_at) = banner.dismiss_started_at {
-            Animation::new(started_at, BANNER_EXIT_DURATION).easing(Easing::EaseInOutCubic)
-        } else {
-            Animation::new(banner.presented_at, BANNER_ENTER_DURATION).easing(Easing::EaseOutCubic)
-        };
-        let sample = animation.sample(now);
-        let y = if banner.dismiss_started_at.is_some() {
-            interpolate(target.origin.y, hidden_y, sample.progress)
-        } else {
-            interpolate(hidden_y, target.origin.y, sample.progress)
-        };
-        (
-            Rect::new(target.origin.x, y, target.size.width, target.size.height),
-            sample.next_redraw_at,
-        )
+    fn banner_layout(&self) -> BannerLayout {
+        BannerLayout::new(&Theme::current(), self.interaction.font_scale.get().max(1.0))
     }
 
     fn synchronize_banners(
@@ -422,9 +462,11 @@ impl<C: View> NotificationCenterLayer<C> {
             .interaction
             .banner
             .borrow()
-            .is_some_and(|banner| !notifications.iter().any(|item| item.id == banner.id))
+            .is_some_and(|banner| !notifications.iter().any(|item| item.id == banner.id && !item.read))
         {
             self.interaction.banner.replace(None);
+            self.interaction.banner_hovered.set(false);
+            self.interaction.banner_pressed.set(None);
         }
 
         if self.interaction.banner.borrow().is_none() {
@@ -435,7 +477,7 @@ impl<C: View> NotificationCenterLayer<C> {
                 {
                     self.interaction
                         .banner
-                        .replace(Some(NotificationBanner::new(id, now)));
+                        .replace(Some(NotificationBanner::new(id, now, self.banner_layout().enter)));
                     break;
                 }
             }
@@ -459,7 +501,7 @@ impl<C: View> NotificationCenterLayer<C> {
             active.dismiss_started_at = Some(now);
         }
         if active.dismiss_started_at.is_some_and(|started_at| {
-            now.saturating_duration_since(started_at) >= BANNER_EXIT_DURATION
+            now.saturating_duration_since(started_at) >= self.banner_layout().exit
         }) {
             *banner = None;
             self.interaction.banner_hovered.set(false);
@@ -1006,20 +1048,21 @@ impl<C: View> NotificationCenterLayer<C> {
         else {
             return;
         };
-        let (card, next_animation_frame) = Self::banner_rect(bounds, banner, now);
+        let layout = self.banner_layout();
+        let (card, next_animation_frame) = layout.rect(bounds, banner, now);
         if let Some(next) = next_animation_frame {
-            context.request_redraw_in_at(Self::banner_damage(bounds), next);
+            context.request_redraw_in_at(self.banner_damage(bounds), next);
         } else if banner.dismiss_started_at.is_none()
             && let Some(next) = banner
                 .paused_remaining
                 .is_none()
                 .then_some(banner.expires_at)
         {
-            context.request_redraw_in_at(Self::banner_damage(bounds), next);
+            context.request_redraw_in_at(self.banner_damage(bounds), next);
         }
 
         let theme = Theme::current();
-        let metrics = theme.banner_metrics();
+        let metrics = layout.metrics;
         Surface::floating().radius(metrics.radius).paint(card, context);
 
         let icon_bounds = Rect::new(
@@ -1039,6 +1082,7 @@ impl<C: View> NotificationCenterLayer<C> {
             .map(|application| application.name.as_str())
             .unwrap_or(notification.bundle_id.as_str());
         Text::styled(app_name, TextRole::Caption)
+            .single_line(true)
             .weight(650)
             .color(theme.shell.secondary_text)
             .paint(
@@ -1046,19 +1090,20 @@ impl<C: View> NotificationCenterLayer<C> {
                     text_x,
                     card.origin.y + ui_size::HEADER_INSET,
                     text_width,
-                    ui_size::SOURCE_HEIGHT,
+                    layout.source,
                 ),
                 context,
             );
         Text::styled(&notification.title, TextRole::Label)
+            .single_line(true)
             .weight(700)
             .color(theme.shell.primary_text)
             .paint(
                 Rect::new(
                     text_x,
-                    card.origin.y + ui_size::BANNER_TITLE_TOP,
+                    card.origin.y + layout.title_top,
                     text_width,
-                    ui_size::BANNER_TITLE_HEIGHT,
+                    layout.title,
                 ),
                 context,
             );
@@ -1067,9 +1112,9 @@ impl<C: View> NotificationCenterLayer<C> {
             .paint(
                 Rect::new(
                     text_x,
-                    card.origin.y + ui_size::BANNER_BODY_TOP,
+                    card.origin.y + layout.body_top,
                     text_width,
-                    ui_size::BANNER_BODY_HEIGHT,
+                    layout.body,
                 ),
                 context,
             );
@@ -1113,16 +1158,17 @@ impl<C: View> View for NotificationCenterLayer<C> {
         let notifications = self.platform.borrow().notifications();
         let focus_enabled = self.platform.borrow().notification_settings().focus_enabled;
         let now = Instant::now();
+        if !self.is_tablet() {
+            self.interaction.font_scale.set(context.text_measurer.font_scale());
+        }
         let previous_banner = self.interaction.banner.borrow().map(|banner| banner.id);
         self.synchronize_banners(&notifications, focus_enabled, now);
         self.advance_banner(&notifications, focus_enabled, now);
         let current_banner = self.interaction.banner.borrow().map(|banner| banner.id);
-        if current_banner.is_some() && current_banner != previous_banner {
-            // Notification discovery normally happens during the one-pixel platform polling
-            // frame. That frame cannot paint the newly-created banner because its dirty region
-            // was fixed before this layer ran, so explicitly enqueue an immediate banner frame.
-            // Without it, the first visible frame can arrive after the entry transition ended.
-            context.request_redraw_in_at(Self::banner_damage(bounds), now);
+        if current_banner != previous_banner {
+            // A polling frame may cover only one pixel. Invalidate the entire
+            // banner even when dismissal skips its animation.
+            context.request_redraw_in_at(self.banner_damage(bounds), now);
         }
         let (panel, amount, next_panel_frame) = self.panel_presentation(bounds, now);
         if let Some(next) = next_panel_frame {
@@ -1160,7 +1206,6 @@ impl<C: View> View for NotificationCenterLayer<C> {
         let focus = self.focus_control().accessibility_checked(focus_enabled);
         let clear = (!notifications.is_empty()).then(|| self.clear_control());
         if !self.is_tablet() {
-            self.interaction.font_scale.set(context.text_measurer.font_scale());
             let title = Text::styled(self.language().text("Notifications", "通知"), TextRole::TitleSmall)
                 .single_line(true)
                 .color(theme.shell.primary_text);
@@ -1288,25 +1333,18 @@ impl<C: View> View for NotificationCenterLayer<C> {
             let now = Instant::now();
             let banner = *self.interaction.banner.borrow();
             let banner_hit = banner.map(|banner| {
-                let (rect, _) = Self::banner_rect(bounds, banner, now);
+                let (rect, _) = self.banner_layout().rect(bounds, banner, now);
                 (banner.id, rect)
             });
             match event {
                 ViewEvent::PointerMoved { position } => {
                     let hovered = banner_hit.is_some_and(|(_, rect)| {
-                        rect.contains_rounded(
-                            Theme::current().surface.floating_radius.resolve(
-                                &Theme::current().radius,
-                                rect.size.width,
-                                rect.size.height,
-                            ),
-                            *position,
-                        )
+                        self.banner_layout().contains(rect, *position)
                     });
                     let changed = self.interaction.banner_hovered.get() != hovered;
                     self.set_banner_hovered(hovered, now);
                     if changed {
-                        context.request_redraw_in(Self::banner_damage(bounds));
+                        context.request_redraw_in(self.banner_damage(bounds));
                     }
                     if hovered {
                         return EventResult::Consumed;
@@ -1318,19 +1356,12 @@ impl<C: View> View for NotificationCenterLayer<C> {
                 } => {
                     let pressed = banner_hit
                         .filter(|(_, rect)| {
-                            rect.contains_rounded(
-                                Theme::current().surface.floating_radius.resolve(
-                                    &Theme::current().radius,
-                                    rect.size.width,
-                                    rect.size.height,
-                                ),
-                                *position,
-                            )
+                            self.banner_layout().contains(*rect, *position)
                         })
                         .map(|(id, _)| id);
                     self.interaction.banner_pressed.set(pressed);
                     if pressed.is_some() {
-                        context.request_redraw_in(Self::banner_damage(bounds));
+                        context.request_redraw_in(self.banner_damage(bounds));
                         return EventResult::Consumed;
                     }
                 }
@@ -1340,14 +1371,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                 } => {
                     let released = banner_hit
                         .filter(|(_, rect)| {
-                            rect.contains_rounded(
-                                Theme::current().surface.floating_radius.resolve(
-                                    &Theme::current().radius,
-                                    rect.size.width,
-                                    rect.size.height,
-                                ),
-                                *position,
-                            )
+                            self.banner_layout().contains(*rect, *position)
                         })
                         .map(|(id, _)| id);
                     let pressed = self.interaction.banner_pressed.replace(None);
@@ -1357,7 +1381,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                         if let Some(id) = released {
                             self.activate(id);
                         }
-                        context.request_redraw_in(Self::banner_damage(bounds));
+                        context.request_redraw_in(self.banner_damage(bounds));
                         return EventResult::Consumed;
                     }
                 }
@@ -1371,7 +1395,7 @@ impl<C: View> View for NotificationCenterLayer<C> {
                         active.paused_remaining = None;
                     }
                     self.interaction.banner_hovered.set(false);
-                    context.request_redraw_in(Self::banner_damage(bounds));
+                    context.request_redraw_in(self.banner_damage(bounds));
                     return EventResult::Consumed;
                 }
                 _ => {}
@@ -1632,14 +1656,111 @@ mod tests {
     }
 
     #[test]
+    fn banner_delivery_and_removal_repaint_the_surface_and_release_input() {
+        use crate::platform::{PlatformError, SystemAction, SystemBarState};
+        use viewkit::{
+            draw_command::{DisplayList, DrawCommand},
+            typography::TextMeasurer,
+            view::RedrawSchedule,
+        };
+
+        #[derive(Default)]
+        struct Inbox(Vec<UserNotification>);
+        impl DesktopPlatform for Inbox {
+            fn system_bar_state(&self) -> Result<SystemBarState, PlatformError> {
+                Ok(SystemBarState::default())
+            }
+            fn refresh(&mut self) -> Result<bool, PlatformError> { Ok(false) }
+            fn perform_system_action(&self, _: SystemAction) -> Result<(), PlatformError> {
+                panic!("unexpected system action");
+            }
+            fn notifications(&self) -> Vec<UserNotification> { self.0.clone() }
+        }
+
+        let inbox = Rc::new(RefCell::new(Inbox::default()));
+        let layer = NotificationCenterLayer::new(
+            Rectangle::new(),
+            State::new(false),
+            inbox.clone(),
+            State::new(Vec::new()),
+            Rc::default(),
+            Rc::default(),
+        );
+        let bounds = Rect::new(0., 0., 1280., 800.);
+        let theme = Theme::current();
+        let mut text = TextMeasurer::new();
+        let mut paint = || {
+            let mut list = DisplayList::new();
+            let mut schedule = RedrawSchedule::new();
+            layer.paint(bounds, &mut PaintContext::new(
+                &mut list, &theme, &theme.typography, &mut text,
+            ).with_redraw_schedule(&mut schedule));
+            (list, schedule)
+        };
+        paint();
+        inbox.borrow_mut().0.push(notice(1, "example", 1));
+        let (list, redraw) = paint();
+        let check_redraw = |actual: RedrawSchedule| {
+            let deadline = actual.deadline().expect("expected a banner redraw");
+            assert!(deadline <= Instant::now());
+            let mut expected = RedrawSchedule::new();
+            expected.request_in_at(layer.banner_damage(bounds), deadline);
+            assert_eq!(actual, expected);
+        };
+        check_redraw(redraw);
+        let labels: Vec<_> = list.commands().iter().filter_map(|draw| match draw {
+            DrawCommand::DrawText { command } => Some(command.text.as_str()),
+            _ => None,
+        }).collect();
+        assert_eq!(labels, ["example", "Notice 1", "Body"]);
+        layer.set_banner_hovered(true, Instant::now());
+        layer.interaction.banner_pressed.set(Some(1));
+        inbox.borrow_mut().0.clear();
+        check_redraw(paint().1);
+        assert!(layer.interaction.banner.borrow().is_none());
+        assert!(!layer.interaction.banner_hovered.get());
+        assert!(layer.interaction.banner_pressed.get().is_none());
+    }
+
+    #[test]
+    fn banner_reserves_scaled_lines_and_honors_reduced_motion() {
+        let now = Instant::now();
+        for mut theme in [Theme::LIGHT, Theme::DARK, Theme::MATERIAL_LIGHT, Theme::MATERIAL_DARK] {
+            theme.motion = theme.motion.reduced();
+            for scale in [1.0, 1.5, 2.0] {
+                let layout = BannerLayout::new(&theme, scale);
+                assert!(layout.source >= theme.typography.caption.line_height * scale);
+                assert!(layout.title_top >= ui_size::HEADER_INSET + layout.source);
+                assert!(layout.title >= theme.typography.label.line_height * scale);
+                assert!(layout.body_top >= layout.title_top + layout.title);
+                assert!(layout.body >= 2.0 * theme.typography.caption.line_height * scale);
+                let bounds = Rect::new(0., 0., 320., 480.);
+                let mut banner = NotificationBanner::new(1, now, layout.enter);
+                let (rect, next) = layout.rect(bounds, banner, now);
+                assert_eq!(rect, layout.target(bounds));
+                assert!(next.is_none());
+                assert!(rect.size.height >= layout.body_top + layout.body);
+                assert!(rect.origin.x >= bounds.origin.x);
+                assert_eq!(banner.expires_at, now + BANNER_VISIBLE_DURATION);
+                assert!(!layout.contains(rect, rect.origin));
+                assert!(layout.contains(rect, Point::new(
+                    rect.origin.x + rect.size.width * 0.5, rect.origin.y + layout.body_top + layout.body,
+                )));
+                banner.dismiss_started_at = Some(now);
+                assert!(layout.rect(bounds, banner, now).0.origin.y < 0.);
+            }
+        }
+    }
+
+    #[test]
     fn banner_enters_from_above_and_returns_above_on_dismiss() {
         let bounds = Rect::new(0.0, 0.0, 1280.0, 800.0);
         let started_at = Instant::now();
-        let mut banner = NotificationBanner::new(7, started_at);
+        let mut banner = NotificationBanner::new(7, started_at, BANNER_ENTER_DURATION);
 
         let (hidden, _) =
-            NotificationCenterLayer::<Rectangle>::banner_rect(bounds, banner, started_at);
-        let (visible, _) = NotificationCenterLayer::<Rectangle>::banner_rect(
+            BannerLayout::new(&Theme::current(), 1.0).rect(bounds, banner, started_at);
+        let (visible, _) = BannerLayout::new(&Theme::current(), 1.0).rect(
             bounds,
             banner,
             started_at + BANNER_ENTER_DURATION,
@@ -1649,7 +1770,7 @@ mod tests {
 
         let dismiss_started_at = started_at + BANNER_ENTER_DURATION;
         banner.dismiss_started_at = Some(dismiss_started_at);
-        let (dismissed, _) = NotificationCenterLayer::<Rectangle>::banner_rect(
+        let (dismissed, _) = BannerLayout::new(&Theme::current(), 1.0).rect(
             bounds,
             banner,
             dismiss_started_at + BANNER_EXIT_DURATION,
@@ -1660,7 +1781,7 @@ mod tests {
     #[test]
     fn banner_stays_visible_for_five_seconds_after_entry() {
         let started_at = Instant::now();
-        let banner = NotificationBanner::new(9, started_at);
+        let banner = NotificationBanner::new(9, started_at, BANNER_ENTER_DURATION);
         assert_eq!(
             banner.expires_at.saturating_duration_since(started_at),
             BANNER_ENTER_DURATION + BANNER_VISIBLE_DURATION
