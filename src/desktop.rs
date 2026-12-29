@@ -209,8 +209,8 @@ impl App for BinderApp {
                     viewkit::request_confirmation_window(
                         lang.text("Data is read-only", "データ領域は読み取り専用です"),
                         lang.text(
-                            "You can open files, but you cannot save changes here. If another writable location is available, copy important files there.",
-                            "ファイルは開けますが、変更や設定を保存できません。別の保存先があれば、大切なファイルをコピーしてください。",
+                            "You can open files, but changes and settings cannot be saved here. Open Disk Utility to check the drive status.",
+                            "ファイルは開けますが、変更や設定は保存できません。ディスクユーティリティで状態を確認できます。",
                         ),
                         lang.text("Open Disk Utility", "ディスクユーティリティを開く"),
                         lang.text("Close", "閉じる"),
