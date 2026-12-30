@@ -112,6 +112,44 @@ pub struct MochiOsPlatform {
     shell_presented: bool,
     #[cfg(target_os = "mochios")]
     desktop_ready_target: Option<mochi_user_platform::service_ready::Target>,
+    #[cfg(target_os = "mochios")]
+    boot_progress: Option<BootProgress>,
+}
+
+#[cfg(target_os = "mochios")]
+struct BootProgress {
+    endpoint: u64,
+    session: u64,
+    next: u64,
+    until: Option<u64>,
+}
+
+#[cfg(target_os = "mochios")]
+impl BootProgress {
+    fn start(endpoint: u64) -> Option<Self> {
+        use mochi_user_platform::boot;
+        let slot = boot::system_slot().ok()?;
+        if slot != u64::from(boot::BOOT_SYSTEM_SLOT_A) && slot != u64::from(boot::BOOT_SYSTEM_SLOT_B) {
+            return None;
+        }
+        let session = std::env::var("MOCHI_SESSION_ID").ok()?.parse().ok()?;
+        Some(Self { endpoint, session, next: 0, until: None })
+    }
+
+    fn report(&mut self) -> bool {
+        use mochi_user_platform::{ipc, session_control, time};
+        let Ok(now) = time::monotonic_milliseconds() else { return false };
+        // Start at the first completed refresh, after session publication.
+        if now >= *self.until.get_or_insert_with(|| now.saturating_add(60_000)) {
+            return false;
+        }
+        if now >= self.next {
+            self.next = now.saturating_add(1_000);
+            // Never block the UI or retry a stale event when the queue is full.
+            let _ = ipc::send(self.endpoint, &session_control::desktop_progress(self.session, now));
+        }
+        true
+    }
 }
 
 impl MochiOsPlatform {
@@ -174,6 +212,8 @@ impl MochiOsPlatform {
             shell_presented: false,
             #[cfg(target_os = "mochios")]
             desktop_ready_target: mochi_user_platform::service_ready::take_bootstrap_target(),
+            #[cfg(target_os = "mochios")]
+            boot_progress: None,
         }
     }
 
@@ -978,12 +1018,15 @@ impl DesktopPlatform for MochiOsPlatform {
         {
             self.shell_presented = true;
             // A usable shell frame is ready while the wallpaper is still loading.
-            if let Some(target) = self.desktop_ready_target.take()
-                && let Err(error) = mochi_user_platform::service_ready::notify(target, 0)
-            {
-                let _ = mochi_user_platform::logger::write_status_fmt(format_args!(
-                    "Binder.app: desktop ready notification failed: {error:?}\n"
-                ));
+            if let Some(target) = self.desktop_ready_target.take() {
+                match mochi_user_platform::service_ready::notify(target, 0) {
+                    Ok(_) => self.boot_progress = BootProgress::start(target.endpoint),
+                    Err(error) => {
+                        let _ = mochi_user_platform::logger::write_status_fmt(format_args!(
+                            "Binder.app: desktop ready notification failed: {error:?}\n"
+                        ));
+                    }
+                }
             }
             self.next_app_scan = Instant::now().checked_add(APPLICATION_SCAN_INTERVAL);
             self.start_application_catalog();
@@ -1278,6 +1321,11 @@ impl DesktopPlatform for MochiOsPlatform {
         #[cfg(not(target_os = "mochios"))]
         let focus_changed = false;
 
+        // Only the UI loop can report progress, after processing the refresh.
+        #[cfg(target_os = "mochios")]
+        if self.boot_progress.as_mut().is_some_and(|progress| !progress.report()) {
+            self.boot_progress = None;
+        }
         Ok(children_changed
             || focus_changed
             || clock_changed
